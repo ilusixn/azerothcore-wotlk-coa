@@ -17,12 +17,14 @@
 
 #include "Unit.h"
 #include "AscensionSpellCopy.h"
-#include "AscensionIncarnation.h"
+#include "AscensionIncarnationDisplay.h"
 #include <string_view>
 #include "AbstractFollower.h"
 #include "AreaDefines.h"
 #include "ArenaSpectator.h"
+#include "AscensionBattlegroundCombat.h"
 #include "AscensionResilientConstitution.h"
+#include "AscensionTankStances.h"
 #include "Battlefield.h"
 #include "BattlefieldMgr.h"
 #include "Battleground.h"
@@ -130,6 +132,72 @@ static bool DealsSpellDamage(SpellInfo const* spellInfo)
         spellInfo->HasAura(SPELL_AURA_PERIODIC_DAMAGE_PERCENT);
 }
 
+// CoA: the Primalist's (family 37) Physical damage effects whose tooltips add spell power.
+static bool UsesPrimalistNatureSpellPower(SpellInfo const* spellProto, uint8 effIndex, DamageEffectType damagetype)
+{
+    if (spellProto->SpellFamilyName != 37 || spellProto->GetSchoolMask() != SPELL_SCHOOL_MASK_NORMAL ||
+        effIndex >= MAX_SPELL_EFFECTS)
+        return false;
+
+    SpellEffectInfo const& effect = spellProto->Effects[effIndex];
+    bool const direct = effect.Effect == SPELL_EFFECT_SCHOOL_DAMAGE;
+    bool const periodic = damagetype == DOT && effect.IsAura(SPELL_AURA_PERIODIC_DAMAGE);
+    bool const magic = spellProto->DmgClass == SPELL_DAMAGE_CLASS_MAGIC;
+    bool const melee = spellProto->DmgClass == SPELL_DAMAGE_CLASS_MELEE;
+    switch (spellProto->Id)
+    {
+        case 520468: // Judgement of The Three Hammers
+            return effIndex == EFFECT_0 && direct;
+        case 500693: // Boulder Dash
+            return effIndex == EFFECT_0 && direct && melee;
+        case 806186: // Mountain Fury
+            return effIndex == EFFECT_1 && direct && melee;
+        case 302590: // Crag
+        case 681251: // Lithic Lance
+        case 803138: // Geode Barrage
+        case 804002: // Geode
+            return effIndex == EFFECT_0 && direct && magic;
+        case 503265: // Seismic Crash ranks outside the 803981 chain
+        case 503266:
+            return effIndex == EFFECT_0 && periodic && magic;
+        default:
+            break;
+    }
+
+    switch (spellProto->GetFirstRankSpell()->Id)
+    {
+        case 680442: // Seismic Tremor
+        case 680448: // Stoneshard
+        case 681119: // Terrasurge
+        case 681130: // Mountain Hammer
+        case 804433: // Seismic Spike
+            return effIndex == EFFECT_0 && direct && magic;
+        case 803981: // Seismic Crash
+            return effIndex == EFFECT_0 && periodic && magic;
+        default:
+            return false;
+    }
+}
+
+// CoA: Magma Geode and Magma Fissure scale with the higher of Fire and Nature spell power.
+static bool UsesPrimalistHigherFireOrNatureSpellPower(SpellInfo const* spellProto, uint8 effIndex)
+{
+    if (spellProto->SpellFamilyName != 37 || spellProto->DmgClass != SPELL_DAMAGE_CLASS_MAGIC ||
+        effIndex != EFFECT_0 || spellProto->Effects[EFFECT_0].Effect != SPELL_EFFECT_SCHOOL_DAMAGE)
+        return false;
+
+    if (spellProto->Id == 803140) // Magma Geode
+        return spellProto->GetSchoolMask() == (SPELL_SCHOOL_MASK_FIRE | SPELL_SCHOOL_MASK_NATURE);
+    return spellProto->GetFirstRankSpell()->Id == 802793 && // Magma Fissure
+        spellProto->GetSchoolMask() == SPELL_SCHOOL_MASK_FIRE;
+}
+
+// CoA: Terrasurge's tooltip says it pierces deflection effects.
+static bool PiercesPrimalistDeflection(SpellInfo const* spellInfo)
+{
+    return spellInfo->SpellFamilyName == 37 && spellInfo->GetFirstRankSpell()->Id == 681119;
+}
+
 static bool IsClassicPlusCombat(Unit const* attacker, Unit const* victim)
 {
     return sWorld->getBoolConfig(CONFIG_CLASSIC_PLUS_COMBAT_RULES) &&
@@ -139,9 +207,11 @@ static bool IsClassicPlusCombat(Unit const* attacker, Unit const* victim)
 
 // The level a creature is fought at by the character behind `opponent`: their own version of it when they have
 // one. Unlike getLevelForTarget it keeps a world boss's real level, which the stock armor and resistance formulas
-// read.
+// read. Two player-controlled units in a widened battleground fight at its top level, as in getLevelForTarget.
 static uint8 ShownCombatLevel(Unit const* unit, Unit const* opponent)
 {
+    if (uint8 const top = AscensionBattlegroundCombat::SharedTopLevel(unit, opponent))
+        return top;
     if (Creature const* creature = unit->ToCreature())
         if (Player const* viewer = opponent ? opponent->GetCharmerOrOwnerPlayerOrPlayerItself() : nullptr)
             if (uint8 const view = LocalLevelScaling::ViewLevelFor(viewer, creature))
@@ -196,6 +266,20 @@ float LocalLevelScaling::PoolThreatFor(Unit const* source, Unit const* threatOwn
 
     double const factor = PoolFactor(source, threatOwner->ToCreature());
     return factor > 0.0 ? float(double(threat) * factor) : threat;
+}
+
+static std::atomic<LocalLevelScaling::PoolConversionObserver> PoolConversionOwner{nullptr};
+
+void LocalLevelScaling::SetPoolConversionObserver(PoolConversionObserver observer)
+{
+    PoolConversionOwner.store(observer, std::memory_order_relaxed);
+}
+
+void LocalLevelScaling::NotePoolConversion(Unit const* attacker, Unit const* victim, std::uint32_t shown,
+    std::uint32_t pool)
+{
+    if (PoolConversionObserver const owner = PoolConversionOwner.load(std::memory_order_relaxed))
+        owner(attacker, victim, shown, pool);
 }
 
 uint32 LocalLevelScaling::ShownHealthFor(Unit const* attacker, Unit const* victim)
@@ -1774,7 +1858,8 @@ void Unit::CalculateSpellDamageTaken(SpellNonMeleeDamage* damageInfo, int32 dama
                 }
 
                 int32 resilienceReduction = damage;
-                if (CanApplyResilience() && !spellInfo->AscensionInheritsResolvedAmount)
+                if (CanApplyResilience() && (victim != this || damageInfo->reflected) &&
+                    !spellInfo->AscensionInheritsResolvedAmount)
                 {
                     if (attackType != RANGED_ATTACK)
                     {
@@ -1803,7 +1888,8 @@ void Unit::CalculateSpellDamageTaken(SpellNonMeleeDamage* damageInfo, int32 dama
                 }
 
                 int32 resilienceReduction = damage;
-                if (CanApplyResilience() && !spellInfo->AscensionInheritsResolvedAmount)
+                if (CanApplyResilience() && (victim != this || damageInfo->reflected) &&
+                    !spellInfo->AscensionInheritsResolvedAmount)
                 {
                     Unit::ApplyResilience(victim, nullptr, &resilienceReduction, crit, CR_CRIT_TAKEN_SPELL);
                 }
@@ -2169,7 +2255,7 @@ void Unit::CalculateMeleeDamage(Unit* victim, CalcDamageInfo* damageInfo, Weapon
         int32 dmg = damageInfo->damages[i].damage;
         int32 cleanDamage = damageInfo->cleanDamage;
         // attackType is checked already for BASE_ATTACK or OFF_ATTACK so it can't be RANGED_ATTACK here
-        if (CanApplyResilience())
+        if (CanApplyResilience() && victim != this)
         {
             int32 resilienceReduction = damageInfo->damages[i].damage;
             Unit::ApplyResilience(victim, nullptr, &resilienceReduction, (damageInfo->hitOutCome == MELEE_HIT_CRIT), CR_CRIT_TAKEN_MELEE);
@@ -2319,32 +2405,9 @@ void Unit::DealMeleeDamage(CalcDamageInfo* damageInfo, bool durabilityLoss)
                                !IsPlayer() && !ToCreature()->IsControlledByPlayer() && !victim->HasInArc(M_PI, this)
                                && (victim->IsPlayer() || !victim->ToCreature()->isWorldBoss()) && !victim->IsVehicle()))
     {
-        // -probability is between 0% and 40%
-        // 20% base chance
-        float Probability = 20.0f;
-
-        // there is a newbie protection, at level 10 just 7% base chance; assuming linear function
-        if (victim->GetLevel() < 30)
-            Probability = 0.65f * victim->GetLevel() + 0.5f;
-
-        uint32 VictimDefense = victim->GetDefenseSkillValue();
-        uint32 VictimAuraDefense = -victim->GetTotalAuraModifier(SPELL_AURA_MOD_ATTACKER_MELEE_CRIT_CHANCE) * 25;
-        uint32 AttackerMeleeSkill = GetUnitMeleeSkill();
-        if (Player const* viewer = victim->GetCharmerOrOwnerPlayerOrPlayerItself())
-            if (uint8 const view = LocalLevelScaling::ViewLevelFor(viewer, ToCreature()))
-                AttackerMeleeSkill = view * 5;
-
-        // xinef: fix daze mechanics
-        float const chancePerSkillPoint = IsClassicPlusCombat(this, victim) ?
-            ClassicPlusCombat::DazeChancePerSkillPoint : 0.1428f;
-        Probability -= ((float)VictimDefense + (float)VictimAuraDefense - AttackerMeleeSkill) * chancePerSkillPoint;
-
-        if (Probability > 40.0f)
-            Probability = 40.0f;
-
         // Daze application
         if (sWorld->getBoolConfig(CONFIG_ENABLE_DAZE))
-            if (roll_chance_f(std::max(0.0f, Probability)))
+            if (roll_chance_f(GetMeleeDazeChance(victim)))
                 CastSpell(victim, 1604, true);
     }
 
@@ -3045,8 +3108,9 @@ void Unit::CalcHealAbsorb(HealInfo& healInfo)
             int32 stored = 0;
             if (AuraEffect const* old = target->GetAuraEffect(707194, EFFECT_0))
                 stored = std::max(0, old->GetAmount());
-            // The shield cannot grow past the Necromancer's maximum health; healing beyond that is not converted.
-            int32 room = std::max<int32>(0, int32(target->GetMaxHealth()) - stored);
+            // Ascension live combat logs (August 2026) show the shield holding at most 10% of maximum health;
+            // healing beyond that is not converted.
+            int32 room = std::max<int32>(0, CalculatePct(int32(target->GetMaxHealth()), 10) - stored);
             int32 converted = std::min(CalculatePct(std::max(0, healing - absorbAmount), 20), room);
             absorbAmount += converted;
             if (converted)
@@ -3577,12 +3641,12 @@ MeleeHitOutcome Unit::RollMeleeOutcomeAgainst(Unit const* victim, WeaponAttackTy
 }
 
 uint32 Unit::CalculateDamage(WeaponAttackType attType, bool normalized, bool addTotalPct, uint8 itemDamagesMask /*= 0*/,
-    Unit* victim /*= nullptr*/)
+    Unit* victim /*= nullptr*/, AscensionBattlegroundBracketsPolicy::StatTermFactors const* statTerms /*= nullptr*/)
 {
     float minDamage = 0.0f;
     float maxDamage = 0.0f;
 
-    if (normalized || !addTotalPct || itemDamagesMask)
+    if (normalized || !addTotalPct || itemDamagesMask || statTerms)
     {
         // get both by default
         if (!itemDamagesMask)
@@ -3595,7 +3659,11 @@ uint32 Unit::CalculateDamage(WeaponAttackType attType, bool normalized, bool add
             if (itemDamagesMask & (1 << i))
             {
                 float minTmp, maxTmp;
-                CalculateMinMaxDamage(attType, normalized, addTotalPct, minTmp, maxTmp, i);
+                if (statTerms && IsPlayer())
+                    ToPlayer()->CalculateMinMaxDamageWithStatTerms(attType, normalized, addTotalPct, minTmp, maxTmp, i,
+                        *statTerms);
+                else
+                    CalculateMinMaxDamage(attType, normalized, addTotalPct, minTmp, maxTmp, i);
                 minDamage += minTmp;
                 maxDamage += maxTmp;
             }
@@ -3995,6 +4063,9 @@ SpellMissInfo Unit::MagicSpellHitResult(Unit* victim, SpellInfo const* spellInfo
         return SPELL_MISS_NONE;
     }
 
+    if (victim->HasAura(806295))
+        return SPELL_MISS_MISS;
+
     SpellSchoolMask schoolMask = spellInfo->GetSchoolMask();
     int32 thisLevel = getLevelForTarget(victim);
     if (IsCreature() && ToCreature()->IsTrigger())
@@ -4116,7 +4187,8 @@ SpellMissInfo Unit::MagicSpellHitResult(Unit* victim, SpellInfo const* spellInfo
         return SPELL_MISS_RESIST;
 
     // cast by caster in front of victim
-    if (!victim->HasUnitState(UNIT_STATE_STUNNED) && (victim->HasInArc(M_PI, this) || victim->HasIgnoreHitDirectionAura()))
+    if (!victim->HasUnitState(UNIT_STATE_STUNNED) &&
+        (victim->HasInArc(M_PI, this) || victim->HasIgnoreHitDirectionAura()) && !PiercesPrimalistDeflection(spellInfo))
     {
         int32 deflect_chance = victim->GetTotalAuraModifier(SPELL_AURA_DEFLECT_SPELLS) * 100;
         tmp += deflect_chance;
@@ -4283,6 +4355,23 @@ SpellMissInfo Unit::SpellHitResult(Unit* victim, Spell const* spell, bool CanRef
     return SPELL_MISS_NONE;
 }
 
+uint8 Unit::getLevelForTarget(WorldObject const* target) const
+{
+    if (target)
+        if (uint8 const top = AscensionBattlegroundCombat::SharedTopLevel(this, target->ToUnit()))
+            return top;
+
+    return GetLevel();
+}
+
+uint8 Unit::getRewardLevelForTarget(WorldObject const* target) const
+{
+    if (target && AscensionBattlegroundCombat::SharedTopLevel(this, target->ToUnit()))
+        return GetLevel();
+
+    return getLevelForTarget(target);
+}
+
 uint32 Unit::GetDefenseSkillValue(Unit const* target) const
 {
     if (IsPlayer())
@@ -4291,6 +4380,8 @@ uint32 Unit::GetDefenseSkillValue(Unit const* target) const
         uint32 value = (target && target->IsPlayer())
                        ? ToPlayer()->GetMaxSkillValue(SKILL_DEFENSE)
                        : ToPlayer()->GetSkillValue(SKILL_DEFENSE);
+        if (uint8 const top = AscensionBattlegroundCombat::SharedTopLevel(this, target))
+            value = std::max<uint32>(value, 5u * top);
         value += uint32(ToPlayer()->GetRatingBonusValue(CR_DEFENSE_SKILL));
         return value;
     }
@@ -4301,16 +4392,7 @@ uint32 Unit::GetDefenseSkillValue(Unit const* target) const
 float Unit::GetUnitDodgeChance() const
 {
     if (IsPlayer())
-    {
-        float dodge = ToPlayer()->GetRealDodge();
-        enum SpiritualReflexesSpells : uint32 { SpiritualReflexes = 705436, SpiritualReflexesAmount = 707454 };
-        // Evaluate health at the roll, so a heal or hit in the same update cannot
-        // leave the conditional dodge bonus active on the wrong side of 35%.
-        if (getClass() == CLASS_REAPER && HealthBelowPct(35) && HasAura(SpiritualReflexes))
-            if (SpellInfo const* helper = sSpellMgr->GetSpellInfo(SpiritualReflexesAmount))
-                dodge += helper->Effects[EFFECT_0].CalcValue(this);
-        return dodge;
-    }
+        return ToPlayer()->GetRealDodge(); //GetFloatValue(PLAYER_DODGE_PERCENTAGE);
     else
     {
         if (ToCreature()->IsTotem())
@@ -4515,6 +4597,38 @@ int32 Unit::GetAscensionConditionalCombatModifier(Unit const* victim, SpellInfo 
     });
 }
 
+float Unit::GetMeleeDazeChance(Unit const* victim) const
+{
+    if (victim->HasAura(Ascension::TANK_STANCE_CRIT_REDUCTION_AURA))
+        return 0.0f;
+
+    // -probability is between 0% and 40%
+    // 20% base chance
+    float Probability = 20.0f;
+
+    // there is a newbie protection, at level 10 just 7% base chance; assuming linear function
+    if (victim->GetLevel() < 30)
+        Probability = 0.65f * victim->GetLevel() + 0.5f;
+
+    uint32 VictimDefense = victim->GetDefenseSkillValue();
+    uint32 VictimAuraDefense = -victim->GetTotalAuraModifier(SPELL_AURA_MOD_ATTACKER_MELEE_CRIT_CHANCE) * 25;
+    uint32 AttackerMeleeSkill = GetUnitMeleeSkill();
+    if (Creature const* attacker = ToCreature())
+        if (Player const* viewer = victim->GetCharmerOrOwnerPlayerOrPlayerItself())
+            if (uint8 const view = LocalLevelScaling::ViewLevelFor(viewer, attacker))
+                AttackerMeleeSkill = view * 5;
+
+    // xinef: fix daze mechanics
+    float const chancePerSkillPoint = IsClassicPlusCombat(this, victim) ?
+        ClassicPlusCombat::DazeChancePerSkillPoint : 0.1428f;
+    Probability -= ((float)VictimDefense + (float)VictimAuraDefense - AttackerMeleeSkill) * chancePerSkillPoint;
+
+    if (Probability > 40.0f)
+        Probability = 40.0f;
+
+    return std::max(0.0f, Probability);
+}
+
 float Unit::GetUnitCriticalChance(WeaponAttackType attackType, Unit const* victim) const
 {
     float crit;
@@ -4598,8 +4712,14 @@ uint32 Unit::GetWeaponSkillValue (WeaponAttackType attType, Unit const* target) 
         if (attType != BASE_ATTACK && !item)
             return 0;
 
+        uint8 const top = AscensionBattlegroundCombat::SharedTopLevel(this, target);
+
         if (IsInFeralForm())
+        {
+            if (top)
+                return 5u * top;
             return GetMaxSkillValueForLevel();              // always maximized SKILL_FERAL_COMBAT in fact
+        }
 
         // weapon skill or (unarmed for base attack)
         uint32 skill = SKILL_UNARMED;
@@ -4610,6 +4730,8 @@ uint32 Unit::GetWeaponSkillValue (WeaponAttackType attType, Unit const* target) 
         value = (target && target->IsControlledByPlayer())
                 ? player->GetMaxSkillValue(skill)
                 : player->GetSkillValue(skill);
+        if (top)
+            value = std::max<uint32>(value, 5u * top);
         // Modify value from ratings
         value += uint32(player->GetRatingBonusValue(CR_WEAPON_SKILL));
         switch (attType)
@@ -4738,7 +4860,14 @@ void Unit::_UpdateAutoRepeatSpell()
     // Check for ranged attack timer
     if (isAttackReady(RANGED_ATTACK))
     {
-        SpellCastResult result = m_currentSpells[CURRENT_AUTOREPEAT_SPELL]->CheckCast(true);
+        Spell* autoRepeat = m_currentSpells[CURRENT_AUTOREPEAT_SPELL];
+        if (!autoRepeat->UpdatePointers() || !autoRepeat->m_targets.GetUnitTarget())
+        {
+            InterruptSpell(CURRENT_AUTOREPEAT_SPELL);
+            return;
+        }
+
+        SpellCastResult result = autoRepeat->CheckCast(true);
         if (result != SPELL_CAST_OK)
         {
             if (spellProto->Id != HUNTER_AUTOSHOOT)
@@ -5090,6 +5219,10 @@ bool Unit::CanDefendDuringChannel(Unit const* attacker) const
 
     Spell* channel = GetCurrentSpell(CURRENT_CHANNELED_SPELL);
     Spell* generic = GetCurrentSpell(CURRENT_GENERIC_SPELL);
+    if (IsPlayer() && getClass() == CLASS_WITCH_HUNTER && channel && channel->IsChannelActive() &&
+        channel->getState() != SPELL_STATE_FINISHED && channel->GetSpellInfo()->Id == 805751 &&
+        (!generic || generic->getState() == SPELL_STATE_FINISHED))
+        return true;
     return IsPlayer() && getClass() == CLASS_DEMON_HUNTER && channel && channel->IsChannelActive() &&
         channel->getState() != SPELL_STATE_FINISHED && channel->GetSpellInfo()->Id == 800206 &&
         (!generic || generic->getState() == SPELL_STATE_FINISHED);
@@ -6726,6 +6859,9 @@ void Unit::GetDispellableAuraList(Unit* caster, uint32 dispelMask, DispelCharges
         }
     }
 
+    if (dispelSpell && dispelSpell->AscensionDispelsFriendlyBuffs)
+        positive = false;
+
     Unit::VisibleAuraMap const* visibleAuras = GetVisibleAuras();
     for (Unit::VisibleAuraMap::const_iterator itr = visibleAuras->begin(); itr != visibleAuras->end(); ++itr)
     {
@@ -7028,7 +7164,7 @@ uint32 Unit::GetDiseasesByCaster(ObjectGuid casterGUID, uint8 mode)
                     uint32 countMin = aura->GetMaxDuration();
                     uint32 countMax = aura->GetSpellInfo()->GetMaxDuration() + 9000;
 
-                    if (AuraEffect const* epidemic = (*i)->GetCaster()->GetAuraEffectOfRankedSpell(49036, EFFECT_0))
+                    if (AuraEffect const* epidemic = (*i)->GetCaster()->GetAuraEffectOfRankedSpellOrTwin(49036, EFFECT_0))
                         countMax += epidemic->GetAmount();
 
                     if (countMin < countMax)
@@ -8506,6 +8642,11 @@ void Unit::ModifyAuraState(AuraStateType flag, bool apply)
         if (!HasFlag(UNIT_FIELD_AURASTATE, 1 << (flag - 1)))
         {
             SetFlag(UNIT_FIELD_AURASTATE, 1 << (flag - 1));
+
+            // enrage auras are never unapplied when the state drops (see below), so reapplying them stacks their effects
+            if (flag == AURA_STATE_ENRAGE)
+                return;
+
             Unit::AuraMap& tAuras = GetOwnedAuras();
             for (Unit::AuraMap::iterator itr = tAuras.begin(); itr != tAuras.end(); ++itr)
             {
@@ -9077,10 +9218,12 @@ Unit* Unit::GetMagicHitRedirectTarget(Unit* victim, SpellInfo const* spellInfo)
                 return magnet;
             }
     }
-    if (Unit* magnet = sScriptMgr->SpellMagnetTarget(this, victim, spellInfo))
+    bool ignoreM2Los = false;
+    if (Unit* magnet = sScriptMgr->SpellMagnetTarget(this, victim, spellInfo, ignoreM2Los))
         if (magnet->IsAlive() && IsInMap(magnet) && InSamePhase(magnet) &&
             spellInfo->CheckExplicitTarget(this, magnet) == SPELL_CAST_OK &&
-            _IsValidAttackTarget(magnet, spellInfo) && IsWithinLOSInMap(magnet))
+            _IsValidAttackTarget(magnet, spellInfo) &&
+            IsWithinLOSInMap(magnet, ignoreM2Los ? VMAP::ModelIgnoreFlags::M2 : VMAP::ModelIgnoreFlags::Nothing))
             return magnet;
     return victim;
 }
@@ -9281,7 +9424,8 @@ int32 Unit::HealBySpell(HealInfo& healInfo, bool critical)
 {
     uint32 heal = LocalLevelScaling::HealReceivedFor(healInfo.GetHealer(), healInfo.GetTarget(),
         healInfo.GetSpellInfo(), healInfo.GetHeal());
-    sScriptMgr->ModifyHealReceived(this, healInfo.GetTarget(), heal, healInfo.GetSpellInfo());
+    Unit* recipient = healInfo.GetTarget();
+    sScriptMgr->ModifyHealReceived(this, recipient, heal, healInfo.GetSpellInfo(), recipient);
     healInfo.SetHeal(heal);
 
     // calculate heal absorb and reduce healing
@@ -9730,6 +9874,39 @@ float Unit::GetSpellAttackPowerCoefficientFlatBonus(SpellInfo const* spellInfo) 
     })) / 100.0f;
 }
 
+float Unit::ApplyAscensionCoefficientMods(SpellInfo const* spellInfo, bool periodic, bool attackPower, float coeff) const
+{
+    Player* modOwner = GetSpellModOwner();
+    if (!spellInfo || !modOwner)
+        return coeff;
+
+    // The modifiers work in percent of power: a flat one adds points ("additional damage equal to 20% of your attack
+    // power"), a percent one scales the coefficient. Ascension has two equivalent attack power pairs.
+    coeff *= 100.0f;
+    if (attackPower)
+    {
+        modOwner->ApplySpellMod(spellInfo->Id, periodic ? SPELLMOD_AP_DOT_COEFFICIENT : SPELLMOD_AP_COEFFICIENT, coeff);
+        modOwner->ApplySpellMod(spellInfo->Id, periodic ? SPELLMOD_AP_DOT_COEFFICIENT_2 : SPELLMOD_AP_COEFFICIENT_2, coeff);
+    }
+    else
+    {
+        modOwner->ApplySpellMod(spellInfo->Id, SPELLMOD_SP_COEFFICIENT, coeff);
+        if (periodic)
+            modOwner->ApplySpellMod(spellInfo->Id, SPELLMOD_SP_DOT_COEFFICIENT, coeff);
+    }
+    return coeff / 100.0f;
+}
+
+void Unit::ApplyAscensionVictimDamageMods(SpellInfo const* spellInfo, Unit const* victim, float& damage) const
+{
+    if (!spellInfo || !victim)
+        return;
+
+    if (Player* modOwner = GetSpellModOwner())
+        modOwner->ApplySpellMod(spellInfo->Id, victim->IsControlledByPlayer() ? SPELLMOD_DAMAGE_VS_PLAYERS :
+            SPELLMOD_DAMAGE_VS_CREATURES, damage);
+}
+
 uint32 Unit::SpellDamageBonusDone(Unit* victim, SpellInfo const* spellProto, uint32 pdamage, DamageEffectType damagetype, uint8 effIndex, float TotalMod, uint32 stack)
 {
     if (!spellProto || !victim || damagetype == DIRECT_DAMAGE)
@@ -9847,25 +10024,17 @@ uint32 Unit::SpellDamageBonusDone(Unit* victim, SpellInfo const* spellProto, uin
     // These physical Primalist effects explicitly scale with Nature spell power.
     // Keep physical mitigation and the normal coefficient/modifier path.
     SpellSchoolMask spellPowerSchool = spellProto->GetSchoolMask();
-    if (spellProto->SpellFamilyName == 37 &&
-        spellPowerSchool == SPELL_SCHOOL_MASK_NORMAL && effIndex == EFFECT_0 &&
-        spellProto->Effects[EFFECT_0].Effect == SPELL_EFFECT_SCHOOL_DAMAGE)
-    {
-        constexpr uint32 PrimalistJudgementDamage = 520468;
-        uint32 firstRank = spellProto->GetFirstRankSpell()->Id;
-        if (spellProto->Id == PrimalistJudgementDamage ||
-            (spellProto->DmgClass == SPELL_DAMAGE_CLASS_MAGIC &&
-                (spellProto->Id == 803138 || spellProto->Id == 681251 || spellProto->Id == 302590 ||
-                    firstRank == 680448 || firstRank == 680442 || firstRank == 681119)))
-            spellPowerSchool = SPELL_SCHOOL_MASK_NATURE;
-    }
-    if (spellProto->Id == 803140 && spellProto->SpellFamilyName == 37 &&
-        spellPowerSchool == (SPELL_SCHOOL_MASK_FIRE | SPELL_SCHOOL_MASK_NATURE) &&
-        spellProto->DmgClass == SPELL_DAMAGE_CLASS_MAGIC && effIndex == EFFECT_0 &&
-        spellProto->Effects[EFFECT_0].Effect == SPELL_EFFECT_SCHOOL_DAMAGE)
+    int32 const benefitBeforeSpellPower = DoneAdvertisedBenefit;
+    if (UsesPrimalistNatureSpellPower(spellProto, effIndex, damagetype))
+        spellPowerSchool = SPELL_SCHOOL_MASK_NATURE;
+    if (UsesPrimalistHigherFireOrNatureSpellPower(spellProto, effIndex))
         // Eruption uses the higher school bonus, not their sum. Leave the
         // damage school unchanged for native resistance and damage modifiers.
         DoneAdvertisedBenefit += std::max(SpellBaseDamageBonusDone(SPELL_SCHOOL_MASK_FIRE),
+            SpellBaseDamageBonusDone(SPELL_SCHOOL_MASK_NATURE));
+    // CoA: Stormbringer Shock's tooltip scales with the higher of Arcane and Nature spell power.
+    else if (spellProto->SpellFamilyName == 22 && spellProto->GetFirstRankSpell()->Id == 804020)
+        DoneAdvertisedBenefit += std::max(SpellBaseDamageBonusDone(SPELL_SCHOOL_MASK_ARCANE),
             SpellBaseDamageBonusDone(SPELL_SCHOOL_MASK_NATURE));
     else
         DoneAdvertisedBenefit += SpellBaseDamageBonusDone(spellPowerSchool);
@@ -9886,45 +10055,38 @@ uint32 Unit::SpellDamageBonusDone(Unit* victim, SpellInfo const* spellProto, uin
             default:
                 break;
         }
+    DoneAdvertisedBenefit = benefitBeforeSpellPower + AscensionBattlegroundCombat::StatTermSpellPower(this, spellProto,
+        effIndex, DoneAdvertisedBenefit - benefitBeforeSpellPower);
 
     // Check for table values
     float coeff = spellProto->Effects[effIndex].BonusMultiplier;
     SpellBonusEntry const* bonus = sSpellMgr->GetSpellBonusData(spellProto->Id);
+    float apCoeff = 0.0f;
     if (bonus)
     {
-        if (damagetype == DOT)
-        {
-            coeff = bonus->dot_damage;
-            if (bonus->ap_dot_bonus > 0)
-            {
-                WeaponAttackType attType = (spellProto->UseRangedAttackPowerForDamage || (spellProto->IsRangedWeaponSpell() && spellProto->DmgClass != SPELL_DAMAGE_CLASS_MELEE)) ? RANGED_ATTACK : BASE_ATTACK;
-                float APbonus = float(victim->GetTotalAuraModifier(attType == BASE_ATTACK ? SPELL_AURA_MELEE_ATTACK_POWER_ATTACKER_BONUS : SPELL_AURA_RANGED_ATTACK_POWER_ATTACKER_BONUS));
-                APbonus += GetTotalAttackPowerValue(attType);
-                DoneTotal += int32(bonus->ap_dot_bonus * stack * ApCoeffMod * APbonus);
-            }
-        }
-        else
-        {
-            coeff = bonus->direct_damage;
-            float const apCoeff = bonus->ap_bonus + GetSpellAttackPowerCoefficientFlatBonus(spellProto);
-            if (apCoeff > 0)
-            {
-                WeaponAttackType attType = (spellProto->UseRangedAttackPowerForDamage || (spellProto->IsRangedWeaponSpell() && spellProto->DmgClass != SPELL_DAMAGE_CLASS_MELEE)) ? RANGED_ATTACK : BASE_ATTACK;
-                float APbonus = float(victim->GetTotalAuraModifier(attType == BASE_ATTACK ? SPELL_AURA_MELEE_ATTACK_POWER_ATTACKER_BONUS : SPELL_AURA_RANGED_ATTACK_POWER_ATTACKER_BONUS));
-                APbonus += GetTotalAttackPowerValue(attType);
-                DoneTotal += int32(apCoeff * stack * ApCoeffMod * APbonus);
-            }
-        }
+        coeff = damagetype == DOT ? bonus->dot_damage : bonus->direct_damage;
+        apCoeff = damagetype == DOT ? bonus->ap_dot_bonus : bonus->ap_bonus;
     }
-    else
+    if (damagetype != DOT)
+        apCoeff += GetSpellAttackPowerCoefficientFlatBonus(spellProto);
+    // Ascension's attack power coefficient modifiers can also give a spell without a table row an attack power term
+    apCoeff = ApplyAscensionCoefficientMods(spellProto, damagetype == DOT, true, apCoeff);
+    if (apCoeff > 0)
     {
-        // No bonus damage for SPELL_DAMAGE_CLASS_NONE class spells by default
-        if (spellProto->DmgClass == SPELL_DAMAGE_CLASS_NONE)
-            return uint32(std::max((float(pdamage) + DoneTotal) * DoneTotalMod, 0.0f));
+        WeaponAttackType attType = (spellProto->UseRangedAttackPowerForDamage || (spellProto->IsRangedWeaponSpell() && spellProto->DmgClass != SPELL_DAMAGE_CLASS_MELEE)) ? RANGED_ATTACK : BASE_ATTACK;
+        float APbonus = float(victim->GetTotalAuraModifier(attType == BASE_ATTACK ? SPELL_AURA_MELEE_ATTACK_POWER_ATTACKER_BONUS : SPELL_AURA_RANGED_ATTACK_POWER_ATTACKER_BONUS));
+        APbonus += AscensionBattlegroundCombat::StatTermAttackPower(this, spellProto, effIndex, attType,
+            GetTotalAttackPowerValue(attType));
+        DoneTotal += int32(apCoeff * stack * ApCoeffMod * APbonus);
     }
+
+    // No bonus damage for SPELL_DAMAGE_CLASS_NONE class spells by default
+    if (!bonus && spellProto->DmgClass == SPELL_DAMAGE_CLASS_NONE)
+        return uint32(std::max((float(pdamage) + DoneTotal) * DoneTotalMod, 0.0f));
 
     // Default calculation
     coeff += GetSpellPowerCoefficientFlatBonus(spellProto);
+    coeff = ApplyAscensionCoefficientMods(spellProto, damagetype == DOT, false, coeff);
     // Unleashed Frost Glyph has no base SP term, but Unleashed Power supplies
     // one through the native flat coefficient modifier. Preserve every other
     // zero-coefficient spell's admission and the normal spellmod calculation.
@@ -9948,6 +10110,7 @@ uint32 Unit::SpellDamageBonusDone(Unit* victim, SpellInfo const* spellProto, uin
     // apply spellmod to Done damage (flat and pct)
     if (Player* modOwner = GetSpellModOwner())
         modOwner->ApplySpellMod(spellProto->Id, damagetype == DOT ? SPELLMOD_DOT : SPELLMOD_DAMAGE, tmpDamage);
+    ApplyAscensionVictimDamageMods(spellProto, victim, tmpDamage);
 
     // Elemental Berserker's copied mask covers the repeated area helper only. Include the
     // original Smash area, including its AP term, without increasing the primary weapon strike.
@@ -10011,15 +10174,26 @@ float Unit::GetAscensionPvpTuningDamageMultiplier(Unit const* victim, uint32 sch
 {
     // Copied aura 322 means damage against players (e.g. Fire and Ice 1582385,
     // "$s2% against players"). Enable only the reviewed PvP tuning records.
+    // Pets and guardians deal their player owner's PvP tuning against players.
     if (!victim || !victim->IsCharmedOwnedByPlayerOrPlayer())
         return 1.0f;
 
-    return GetTotalAuraMultiplier(SPELL_AURA_ASCENSION_MOD_PVP_DAMAGE_DONE_PCT,
+    float multiplier = GetTotalAuraMultiplier(SPELL_AURA_ASCENSION_MOD_PVP_DAMAGE_DONE_PCT,
         [schoolMask](AuraEffect const* effect)
         {
             return (IsAscensionPvpTuningAura(effect->GetId()) || effect->GetId() == 275097) &&
                 (effect->GetMiscValue() & schoolMask);
         });
+
+    if (!IsPlayer())
+        if (Player const* owner = GetCharmerOrOwnerPlayerOrPlayerItself())
+            multiplier *= owner->GetTotalAuraMultiplier(SPELL_AURA_ASCENSION_MOD_PVP_DAMAGE_DONE_PCT,
+                [schoolMask](AuraEffect const* effect)
+                {
+                    return IsAscensionPvpTuningAura(effect->GetId()) && (effect->GetMiscValue() & schoolMask);
+                });
+
+    return multiplier;
 }
 
 float Unit::GetHealthBasedDamageTakenMultiplier() const
@@ -10129,9 +10303,9 @@ uint32 Unit::SpellDamageBonusTaken(Unit* caster, SpellInfo const* spellProto, ui
         if (coeff <= 0.0f)
         {
             if (caster)
-                coeff = caster->CalculateDefaultCoefficient(spellProto, damagetype) * int32(stack);
+                coeff = caster->CalculateDefaultCoefficient(spellProto, damagetype);
             else
-                coeff = CalculateDefaultCoefficient(spellProto, damagetype) * int32(stack);
+                coeff = CalculateDefaultCoefficient(spellProto, damagetype);
         }
 
         float factorMod = CalculateLevelPenalty(spellProto) * stack;
@@ -10585,6 +10759,13 @@ float Unit::SpellTakenCritChance(Unit const* caster, SpellInfo const* spellProto
         if (AuraEffect const* lowTide = caster->GetAuraEffect(270391, EFFECT_0))
             crit_chance += lowTide->GetAmount();
 
+    // Guiding Heal (831842, the Holy Guidance capstone on an ally): "Chance to be critically healed by spells increased
+    // by $s1%". The victim-side crit auras above only reach harmful spells, so the carrier's bonus is added here.
+    if (spellProto->IsPositive() &&
+        (spellProto->HasEffect(SPELL_EFFECT_HEAL) || spellProto->HasAura(SPELL_AURA_PERIODIC_HEAL)))
+        if (AuraEffect const* guidingHeal = GetAuraEffect(831842, EFFECT_0))
+            crit_chance += guidingHeal->GetAmount();
+
     // Modify critical chance by victim SPELL_AURA_MOD_ATTACKER_SPELL_AND_WEAPON_CRIT_CHANCE
     // xinef: should be calculated at the end
     if (caster)
@@ -10671,7 +10852,10 @@ uint32 Unit::SpellCriticalHealingBonus(Unit const* caster, SpellInfo const* spel
         // adds additional damage to critBonus (from talents)
         // xinef: used for death knight death coil
         if (Player* modOwner = caster->GetSpellModOwner())
+        {
             modOwner->ApplySpellMod(spellProto->Id, SPELLMOD_CRIT_DAMAGE_BONUS, crit_bonus);
+            modOwner->ApplySpellMod(spellProto->Id, SPELLMOD_CRIT_HEALING_BONUS, crit_bonus);
+        }
     }
 
     if (crit_bonus > 0)
@@ -10832,27 +11016,17 @@ uint32 Unit::SpellHealingBonusDone(Unit* victim, SpellInfo const* spellProto, ui
     }
 
     // Done fixed damage bonus auras
-    DoneAdvertisedBenefit += SpellBaseHealingBonusDone(spellProto->GetSchoolMask());
+    DoneAdvertisedBenefit += AscensionBattlegroundCombat::StatTermHealingPower(this, spellProto, effIndex,
+        SpellBaseHealingBonusDone(spellProto->GetSchoolMask()));
     float coeff = spellProto->Effects[effIndex].BonusMultiplier;
 
     // Check for table values
     SpellBonusEntry const* bonus = sSpellMgr->GetSpellBonusData(spellProto->Id);
+    float apCoeff = 0.0f;
     if (bonus)
     {
-        if (damagetype == DOT)
-        {
-            coeff = bonus->dot_damage;
-            if (bonus->ap_dot_bonus > 0)
-                DoneTotal += int32(bonus->ap_dot_bonus * ApCoeffMod * stack * GetTotalAttackPowerValue(
-                                       (spellProto->IsRangedWeaponSpell() && spellProto->DmgClass != SPELL_DAMAGE_CLASS_MELEE) ? RANGED_ATTACK : BASE_ATTACK));
-        }
-        else
-        {
-            coeff = bonus->direct_damage;
-            if (bonus->ap_bonus > 0)
-                DoneTotal += int32(bonus->ap_bonus * ApCoeffMod * stack * GetTotalAttackPowerValue(
-                                       (spellProto->IsRangedWeaponSpell() && spellProto->DmgClass != SPELL_DAMAGE_CLASS_MELEE) ? RANGED_ATTACK : BASE_ATTACK));
-        }
+        coeff = damagetype == DOT ? bonus->dot_damage : bonus->direct_damage;
+        apCoeff = damagetype == DOT ? bonus->ap_dot_bonus : bonus->ap_bonus;
     }
     else
     {
@@ -10860,6 +11034,16 @@ uint32 Unit::SpellHealingBonusDone(Unit* victim, SpellInfo const* spellProto, ui
         if (spellProto->DmgClass == SPELL_DAMAGE_CLASS_NONE)
             return healamount;
     }
+
+    apCoeff = ApplyAscensionCoefficientMods(spellProto, damagetype == DOT, true, apCoeff);
+    if (apCoeff > 0)
+    {
+        WeaponAttackType const attType = (spellProto->IsRangedWeaponSpell() &&
+            spellProto->DmgClass != SPELL_DAMAGE_CLASS_MELEE) ? RANGED_ATTACK : BASE_ATTACK;
+        DoneTotal += int32(apCoeff * ApCoeffMod * stack * AscensionBattlegroundCombat::StatTermAttackPower(this,
+            spellProto, effIndex, attType, GetTotalAttackPowerValue(attType)));
+    }
+    coeff = ApplyAscensionCoefficientMods(spellProto, damagetype == DOT, false, coeff);
 
     // Default calculation
     if (DoneAdvertisedBenefit)
@@ -11487,7 +11671,8 @@ uint32 Unit::MeleeDamageBonusDone(Unit* victim, uint32 pdamage, WeaponAttackType
             coeff /= 100.0f;
         }
 
-        DoneFlatBenefit += int32(SpellBaseDamageBonusDone(damageSchoolMask) * coeff * CalculateLevelPenalty(spellProto));
+        DoneFlatBenefit += int32(AscensionBattlegroundCombat::StatTermSpellPowerForSpell(this, spellProto,
+            SpellBaseDamageBonusDone(damageSchoolMask)) * coeff * CalculateLevelPenalty(spellProto));
     }
 
     // Done total percent damage auras
@@ -11631,6 +11816,7 @@ uint32 Unit::MeleeDamageBonusDone(Unit* victim, uint32 pdamage, WeaponAttackType
     if (spellProto)
         if (Player* modOwner = GetSpellModOwner())
             modOwner->ApplySpellMod(spellProto->Id, SPELLMOD_DAMAGE, tmpDamage);
+    ApplyAscensionVictimDamageMods(spellProto, victim, tmpDamage);
 
     // bonus result can be negative
     return uint32(std::max(tmpDamage, 0.0f));
@@ -12189,6 +12375,9 @@ bool Unit::_IsValidAssistTarget(Unit const* target, SpellInfo const* bySpell) co
     if (this == target)
         return true;
 
+    if (!sScriptMgr->CanUnitAssist(this, target, bySpell))
+        return false;
+
     // can't assist unattackable units or GMs
     if (target->HasUnitState(UNIT_STATE_UNATTACKABLE)
             || (target->IsPlayer() && target->ToPlayer()->IsGameMaster()))
@@ -12451,6 +12640,7 @@ void Unit::UpdateSpeed(UnitMoveType mtype, bool forced)
                     stack_bonus     = GetTotalAuraMultiplier(SPELL_AURA_MOD_SPEED_ALWAYS);
                     non_stack_bonus += GetMaxPositiveAuraModifier(SPELL_AURA_MOD_SPEED_NOT_STACK) / 100.0f;
                 }
+                sScriptMgr->OnUnitUpdateRunSpeed(this, main_speed_mod, stack_bonus, non_stack_bonus);
                 break;
             }
         case MOVE_SWIM:
@@ -12973,6 +13163,7 @@ int32 Unit::ModSpellDuration(SpellInfo const* spellProto, Unit const* target, in
         int32 durationMod;
         int32 durationMod_always = 0;
         int32 durationMod_not_stack = 0;
+        int32 durationMod_raised = 0;
 
         for (uint8 i = 1; i <= MECHANIC_ENRAGED; ++i)
         {
@@ -12982,6 +13173,13 @@ int32 Unit::ModSpellDuration(SpellInfo const* spellProto, Unit const* target, in
             // Xinef: spells affecting movement imparing effects should not reduce duration if disoriented mechanic is present
             if (i == MECHANIC_SNARE && (mechanic & (1ULL << MECHANIC_DISORIENTED)))
                 continue;
+
+            // CoA: Witch Doctor fields (Graven Effigy 504767) raise crowd control durations, which the negative-only
+            // selection below would drop.
+            for (AuraEffect const* effect : target->GetAuraEffectsByType(SPELL_AURA_MECHANIC_DURATION_MOD))
+                if (effect->GetMiscValue() == int32(i) && effect->GetAmount() > 0 &&
+                    effect->GetSpellInfo()->SpellFamilyName == 19)
+                    durationMod_raised = std::max(durationMod_raised, effect->GetAmount());
 
             // Find total mod value (negative bonus)
             int32 new_durationMod_always = target->GetTotalAuraModifierByMiscValue(SPELL_AURA_MECHANIC_DURATION_MOD, i);
@@ -13002,6 +13200,8 @@ int32 Unit::ModSpellDuration(SpellInfo const* spellProto, Unit const* target, in
 
         if (durationMod != 0)
             AddPct(duration, durationMod);
+        if (durationMod_raised != 0)
+            AddPct(duration, durationMod_raised);
 
         // there are only negative mods currently
         durationMod_always = target->GetTotalAuraModifierByMiscValue(SPELL_AURA_MOD_AURA_DURATION_BY_DISPEL, spellProto->Dispel);
@@ -13303,10 +13503,12 @@ bool Unit::IgnoresSpellMinRange(SpellInfo const* spellInfo) const
                 break;
             case IGNORE_MIN_RANGE_RANGED_ABILITIES:
                 // Ravager's old mask only names a subset of the current shots.
-                // Its description covers all ranged abilities, including the
-                // native auto-repeat shots that use another spell family.
-                if (shotRange || spellInfo->DmgClass == SPELL_DAMAGE_CLASS_RANGED ||
-                    spellInfo->IsRangedWeaponSpell())
+                // Its description covers ranged abilities ("your ranged abilities",
+                // unlike Deadeye's "and Auto Shot"); exempting Auto Shot lets it
+                // fire in melee range and repeatedly reset melee swing timers.
+                if (!spellInfo->IsAutoRepeatRangedSpell() &&
+                    (shotRange || spellInfo->DmgClass == SPELL_DAMAGE_CLASS_RANGED ||
+                     spellInfo->IsRangedWeaponSpell()))
                     return true;
                 break;
             case IGNORE_MIN_RANGE_CLASS_MASK:
@@ -13326,6 +13528,8 @@ void Unit::SetAnimTier(AnimTier animTier)
 
 uint32 Unit::GetCreatureType() const
 {
+    if (HasAura(500952))
+        return CREATURE_TYPE_BEAST;
     if (IsPlayer())
     {
         if (getClass() == 17 && HasAura(804345))
@@ -13930,10 +14134,19 @@ bool Unit::CanReceivePowerFromSpell(Powers power)
     // Witch Hunter restores both pools; Primalist has secondary Rage even
     // before specialization. Spell restoration does not enable the native
     // automatic Rage formulas, which retain their HasActivePowerType gate.
-    return HasActivePowerType(power) || (IsPlayer() &&
+    return HasActivePowerType(power) || HasNecromancerManaPool(power) || (IsPlayer() &&
         ((getClass() == CLASS_WITCH_HUNTER && (power == POWER_MANA || power == POWER_RAGE)) ||
-            (getClass() == CLASS_NECROMANCER && power == POWER_MANA) ||
             (getClass() == CLASS_WILDWALKER && power == POWER_RAGE)));
+}
+
+bool Unit::HasNecromancerManaPool(Powers power) const
+{
+    return IsPlayer() && getClass() == CLASS_NECROMANCER && power == POWER_MANA;
+}
+
+bool Unit::CanLosePowerToSpell(Powers power)
+{
+    return HasActivePowerType(power) || HasNecromancerManaPool(power);
 }
 
 uint32 Unit::GetCreatePowers(Powers power) const
@@ -14635,7 +14848,10 @@ void Unit::SetDisplayId(uint32 modelId, float displayScale /*=1.f*/)
     SetUInt32Value(UNIT_FIELD_DISPLAYID, modelId);
 
     // Set Gender by modelId
-    if (CreatureModelInfo const* minfo = sObjectMgr->GetCreatureModelInfo(modelId))
+    // CoA: a player back in its native model takes its own gender again; custom race models carry none of their own.
+    if (IsPlayer() && modelId == GetNativeDisplayId())
+        SetByteValue(UNIT_FIELD_BYTES_0, 2, GetByteValue(PLAYER_BYTES_3, 0));
+    else if (CreatureModelInfo const* minfo = sObjectMgr->GetCreatureModelInfo(modelId))
         SetByteValue(UNIT_FIELD_BYTES_0, 2, minfo->gender);
 
     SetObjectScale(displayScale);
@@ -14711,7 +14927,8 @@ void Unit::RestoreDisplayId()
     }
 
     // no auras found - set modelid to default
-    SetDisplayId(GetNativeDisplayId());
+    SetDisplayId(GetNativeDisplayId(), GetNativeObjectScale());
+    RecalculateObjectScale();
 }
 
 void Unit::AddComboPoints(Unit* target, int8 count)
@@ -16820,7 +17037,7 @@ void Unit::ApplyResilience(Unit const* victim, float* crit, int32* damage, bool 
     if (!target)
         return;
 
-    // Damage callers have already required player-controlled outgoing damage.
+    // Damage callers have already required player-controlled outgoing damage from another unit.
     if (damage && *damage > 0 && target->HasAura(ResilientConstitution::Aura))
         *damage = ResilientConstitution::Reduce(*damage, isCrit, target != victim);
 
@@ -16873,6 +17090,9 @@ float Unit::MeleeSpellMissChance(Unit const* victim, WeaponAttackType attType, i
     {
         return 0.0f;
     }
+
+    if (attType == RANGED_ATTACK && victim->HasAura(806295))
+        return 100.0f;
 
     //calculate miss chance
     float missChance = victim->GetUnitMissChance(attType);
@@ -18956,7 +19176,7 @@ void Unit::Whisper(uint32 textId, Player* target, bool isBossWhisper /*= false*/
 bool Unit::CanRestoreMana(SpellInfo const* spellInfo) const
 {
     // Aura of Despair exceptions
-    switch (spellInfo->Id)
+    switch (sSpellMgr->GetSpellTwinSource(spellInfo->Id) == 54428 ? 54428 : spellInfo->Id)
     {
         case 16666: // Demonic Rune
         case 27869: // Dark Rune
@@ -18974,7 +19194,7 @@ bool Unit::CanRestoreMana(SpellInfo const* spellInfo) const
         case 68285: // Improved Leader of the Pack
             return true;
         case 54428: // Divine Plea - only with talent Guarded by the Light
-            return HasSpell(53583);
+            return (IsPlayer() ? ToPlayer()->HasSpellOrTwin(53583) : HasSpell(53583)) || HasSpell(1153583); // CoA copy (+1100000) kept next to the twin lookup: twins load only on Reborn/Seasonal realms
         default:
             break;
     }

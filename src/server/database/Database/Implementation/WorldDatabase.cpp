@@ -162,14 +162,73 @@ void WorldDatabaseConnection::DoPrepareStatements()
     PrepareStatement(WORLD_SEL_MANASTORM_FLOOR_XP,
         "SELECT enabled, rdf_dungeon_id, multiplier FROM manastorm_floor_experience WHERE id = 1", CONNECTION_SYNCH);
 #endif
+    PrepareStatement(WORLD_SEL_COA_BOSS_LEASH,
+        "SELECT `entry`, `radius`, `target` FROM `coa_boss_leash`", CONNECTION_SYNCH);
+    PrepareStatement(WORLD_SEL_COA_BOSS_LEASH_POINTS,
+        "SELECT `entry`, `x`, `y`, `z` FROM `coa_boss_leash_point` ORDER BY `entry`, `point`", CONNECTION_SYNCH);
+    PrepareStatement(WORLD_INS_COA_BOSS_LEASH_RADIUS,
+        "INSERT INTO `coa_boss_leash` (`entry`, `radius`) VALUES (?, ?) ON DUPLICATE KEY UPDATE `radius` = VALUES(`radius`)",
+        CONNECTION_ASYNC);
     PrepareStatement(WORLD_SEL_COA_NAME_FILTER, "SELECT term FROM coa_name_filter", CONNECTION_SYNCH);
     PrepareStatement(WORLD_SEL_COA_DUNGEON_SPELL_REACH, "SELECT spell_id, range_index, line_of_sight FROM coa_dungeon_spell_reach", CONNECTION_SYNCH);
+    PrepareStatement(WORLD_SEL_COA_DUNGEON_CREATURE_DAMAGE, "SELECT entry, spell_id, multiplier FROM coa_dungeon_creature_damage", CONNECTION_SYNCH);
     PrepareStatement(WORLD_SEL_CLIENT_SPELL_PATCHES, "SELECT * FROM spell_dbc WHERE ID = ?", CONNECTION_SYNCH);
     PrepareStatement(WORLD_SEL_CLIENT_SPELL_DESCRIPTIONS,
         "SELECT ID, Description, ToolTip FROM coa_client_spell_description", CONNECTION_SYNCH);
     PrepareStatement(WORLD_SEL_CLIENT_SKILL_LINE_ABILITIES,
         "SELECT ID, SkillLine FROM coa_client_skill_line_ability ORDER BY ID", CONNECTION_SYNCH);
     PrepareStatement(WORLD_SEL_COA_DUNGEON_HEALTH, "SELECT map_id, difficulty, creature_entry, max_health FROM coa_dungeon_health", CONNECTION_SYNCH);
+
+
+    // Items with a source in the original game's world (maps, creatures up to level 63, vendors, nodes, fishing,
+    // and what disenchanting, prospecting and milling of level 60 items give): the auction house bot keeps
+    // later expansions' goods out (Netherweave Cloth asks for level 58).
+    PrepareStatement(WORLD_SEL_AUCTION_BOT_VANILLA_SOURCES,
+        "SELECT l.Item FROM creature_loot_template l JOIN (SELECT ct.lootid, ct.skinloot, ct.pickpocketloot FROM "
+        "creature_template ct WHERE (ct.maxlevel <= 63 AND EXISTS (SELECT 1 FROM creature c WHERE c.id = ct.entry"
+        " AND c.map IN "
+        "(0,1,33,34,36,43,47,48,70,90,109,129,189,209,229,230,289,309,329,349,369,389,409,429,469,509,531))) OR "
+        "(ct.maxlevel <= 25 AND EXISTS (SELECT 1 FROM creature c WHERE c.id = ct.entry AND c.map = 530))) v ON "
+        "l.Entry = v.lootid WHERE l.Reference = 0 UNION SELECT r.Item FROM creature_loot_template l JOIN (SELECT "
+        "ct.lootid, ct.skinloot, ct.pickpocketloot FROM creature_template ct WHERE (ct.maxlevel <= 63 AND EXISTS "
+        "(SELECT 1 FROM creature c WHERE c.id = ct.entry AND c.map IN "
+        "(0,1,33,34,36,43,47,48,70,90,109,129,189,209,229,230,289,309,329,349,369,389,409,429,469,509,531))) OR "
+        "(ct.maxlevel <= 25 AND EXISTS (SELECT 1 FROM creature c WHERE c.id = ct.entry AND c.map = 530))) v ON "
+        "l.Entry = v.lootid JOIN reference_loot_template r ON r.Entry = l.Reference WHERE l.Reference > 0 AND "
+        "r.Reference = 0 UNION SELECT r2.Item FROM creature_loot_template l JOIN (SELECT ct.lootid, ct.skinloot, "
+        "ct.pickpocketloot FROM creature_template ct WHERE (ct.maxlevel <= 63 AND EXISTS (SELECT 1 FROM creature c"
+        " WHERE c.id = ct.entry AND c.map IN "
+        "(0,1,33,34,36,43,47,48,70,90,109,129,189,209,229,230,289,309,329,349,369,389,409,429,469,509,531))) OR "
+        "(ct.maxlevel <= 25 AND EXISTS (SELECT 1 FROM creature c WHERE c.id = ct.entry AND c.map = 530))) v ON "
+        "l.Entry = v.lootid JOIN reference_loot_template r ON r.Entry = l.Reference JOIN reference_loot_template "
+        "r2 ON r2.Entry = r.Reference WHERE l.Reference > 0 AND r.Reference > 0 UNION SELECT l.Item FROM "
+        "skinning_loot_template l JOIN (SELECT ct.lootid, ct.skinloot, ct.pickpocketloot FROM creature_template ct"
+        " WHERE (ct.maxlevel <= 63 AND EXISTS (SELECT 1 FROM creature c WHERE c.id = ct.entry AND c.map IN "
+        "(0,1,33,34,36,43,47,48,70,90,109,129,189,209,229,230,289,309,329,349,369,389,409,429,469,509,531))) OR "
+        "(ct.maxlevel <= 25 AND EXISTS (SELECT 1 FROM creature c WHERE c.id = ct.entry AND c.map = 530))) v ON "
+        "l.Entry = v.skinloot UNION SELECT l.Item FROM pickpocketing_loot_template l JOIN (SELECT ct.lootid, "
+        "ct.skinloot, ct.pickpocketloot FROM creature_template ct WHERE (ct.maxlevel <= 63 AND EXISTS (SELECT 1 "
+        "FROM creature c WHERE c.id = ct.entry AND c.map IN "
+        "(0,1,33,34,36,43,47,48,70,90,109,129,189,209,229,230,289,309,329,349,369,389,409,429,469,509,531))) OR "
+        "(ct.maxlevel <= 25 AND EXISTS (SELECT 1 FROM creature c WHERE c.id = ct.entry AND c.map = 530))) v ON "
+        "l.Entry = v.pickpocketloot UNION SELECT nv.item FROM npc_vendor nv WHERE EXISTS (SELECT 1 FROM creature c"
+        " WHERE c.id = nv.entry AND c.map IN "
+        "(0,1,33,34,36,43,47,48,70,90,109,129,189,209,229,230,289,309,329,349,369,389,409,429,469,509,531)) UNION "
+        "SELECT l.Item FROM gameobject_loot_template l WHERE l.Reference = 0 AND l.Entry IN (SELECT gt.data1 FROM "
+        "gameobject_template gt WHERE gt.type IN (3, 25) AND EXISTS (SELECT 1 FROM gameobject g WHERE g.id = "
+        "gt.entry AND g.map IN "
+        "(0,1,33,34,36,43,47,48,70,90,109,129,189,209,229,230,289,309,329,349,369,389,409,429,469,509,531))) UNION"
+        " SELECT r.Item FROM gameobject_loot_template l JOIN reference_loot_template r ON r.Entry = l.Reference "
+        "WHERE l.Reference > 0 AND l.Entry IN (SELECT gt.data1 FROM gameobject_template gt WHERE gt.type IN (3, "
+        "25) AND EXISTS (SELECT 1 FROM gameobject g WHERE g.id = gt.entry AND g.map IN "
+        "(0,1,33,34,36,43,47,48,70,90,109,129,189,209,229,230,289,309,329,349,369,389,409,429,469,509,531))) UNION"
+        " SELECT Item FROM fishing_loot_template WHERE Entry < 3430 AND Entry NOT IN (65, 66, 67, 210, 394, 495, "
+        "2817) UNION SELECT l.Item FROM prospecting_loot_template l JOIN item_template i ON i.entry = l.Entry "
+        "WHERE i.ItemLevel <= 60 AND i.RequiredLevel < 58 UNION SELECT l.Item FROM milling_loot_template l JOIN "
+        "item_template i ON i.entry = l.Entry WHERE i.ItemLevel <= 60 AND i.RequiredLevel < 58 UNION SELECT l.Item"
+        " FROM disenchant_loot_template l JOIN item_template i ON i.DisenchantID = l.Entry WHERE i.ItemLevel <= 65"
+        " AND i.RequiredLevel <= 60", CONNECTION_SYNCH);
+
 }
 
 WorldDatabaseConnection::WorldDatabaseConnection(MySQLConnectionInfo& connInfo) : MySQLConnection(connInfo)

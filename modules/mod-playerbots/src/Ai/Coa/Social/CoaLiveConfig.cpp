@@ -8,6 +8,7 @@
 // CoaBotSurnameList and CoaLive.*. Called by PlayerbotAIConfig::Initialize(); a new setting of the session goes here.
 
 #include "PlayerbotAIConfig.h"
+#include "CoaTrustRules.h"
 
 #include "CoaFreshStartRules.h"
 #include "CoaSurnameRules.h"
@@ -57,6 +58,7 @@ void PlayerbotAIConfig::LoadCoaLiveConfig()
     coaLiveMaintenanceSpread = sConfigMgr->GetOption<bool>("AiPlayerbot.CoaLive.MaintenanceSpread", true);
     coaLiveTrainerDedup = sConfigMgr->GetOption<bool>("AiPlayerbot.CoaLive.TrainerDedup", false);
     coaLiveTalentsPerUpdate = sConfigMgr->GetOption<uint32>("AiPlayerbot.CoaLive.TalentsPerUpdate", 2);
+    coaLiveFarMapsAllow = sConfigMgr->GetOption<bool>("AiPlayerbot.CoaLive.FarMaps.Allow", false);
     // Hidden test key (not in the .conf.dist nor in the launcher): the channels speak as if a real player stood
     // in every capital, so a bench without a human can prove the Trade channel.
     coaLiveDebugIgnoreRealPlayer = sConfigMgr->GetOption<bool>("AiPlayerbot.CoaLive.Debug.IgnoreRealPlayer", false, false);
@@ -112,8 +114,71 @@ void PlayerbotAIConfig::LoadCoaLiveConfig()
     coaLiveLootNeedAskTestAnswer = sConfigMgr->GetOption<std::string>("AiPlayerbot.CoaLive.LootNeedAsk.TestAnswer", "none", false);
     coaLiveChannelClassAnswers = sConfigMgr->GetOption<uint32>("AiPlayerbot.CoaLive.ChannelQuestions.ClassAnswers", 2);
     coaLiveHealRequest = sConfigMgr->GetOption<bool>("AiPlayerbot.CoaLive.HealRequest.Enable", true);
+    coaLiveCcRequest = sConfigMgr->GetOption<bool>("AiPlayerbot.CoaLive.CcRequest.Enable", true);
+    coaLiveTauntRequest = sConfigMgr->GetOption<bool>("AiPlayerbot.CoaLive.TauntRequest.Enable", true);
+    coaLiveWhisperEscape = sConfigMgr->GetOption<bool>("AiPlayerbot.CoaLive.WhisperEscape.Enable", true);
     coaKeySpells = sConfigMgr->GetOption<bool>("AiPlayerbot.CoaKeySpells.Enable", true);
+    coaQuestLog = sConfigMgr->GetOption<bool>("AiPlayerbot.CoaQuestLog.Enable", true);
     coaCursedFormUpkeep = sConfigMgr->GetOption<bool>("AiPlayerbot.CoaCursedFormUpkeep", true);
+    // CoA.ValidationMode: the same check, under the name a server's qualification tool already writes.
+    coaStartupCheckOnly = sConfigMgr->GetOption<bool>("AiPlayerbot.StartupCheckOnly", false, false) ||
+                          sConfigMgr->GetOption<bool>("CoA.ValidationMode", false, false);
+    coaCapsAddon = sConfigMgr->GetOption<bool>("AiPlayerbot.CoaCaps.Addon", true);
+    coaPetPassiveOnStay = sConfigMgr->GetOption<bool>("AiPlayerbot.CoaPetPassiveOnStay", true);
+    coaHearthWithMaster = sConfigMgr->GetOption<bool>("AiPlayerbot.CoaHearthWithMaster", true);
+    coaLiveCityPostChancePct = std::min<uint32>(sConfigMgr->GetOption<uint32>("AiPlayerbot.CoaLive.City.PostChancePct", 25), 100);
+    coaLiveCityPostMinMinutes = sConfigMgr->GetOption<uint32>("AiPlayerbot.CoaLive.City.PostMinMinutes", 20);
+    coaLiveCityPostMaxMinutes = sConfigMgr->GetOption<uint32>("AiPlayerbot.CoaLive.City.PostMaxMinutes", 60);
+    coaMute = sConfigMgr->GetOption<bool>("AiPlayerbot.CoaMute.Enable", true);
+    coaLfgRolePriority = sConfigMgr->GetOption<bool>("AiPlayerbot.CoaLfgRolePriority", true, false);
+    coaLiveStrandedMinutes = sConfigMgr->GetOption<uint32>("AiPlayerbot.CoaLive.StrandedMinutes", 10, false);
+    coaLiveLootNeedRecipe = sConfigMgr->GetOption<bool>("AiPlayerbot.CoaLive.LootNeedRecipe", true, false);
+    coaLiveInviteFinderLevel = sConfigMgr->GetOption<bool>("AiPlayerbot.CoaLive.InviteFinderLevel", true, false);
+    coaLiveQuestFollowNotice = sConfigMgr->GetOption<bool>("AiPlayerbot.CoaLive.QuestFollowNotice", true, false);
+    coaMindGroup = sConfigMgr->GetOption<bool>("AiPlayerbot.CoaMind.Group", true, false);
+    coaMindGuild = sConfigMgr->GetOption<bool>("AiPlayerbot.CoaMind.Guild", true, false);
+    coaMindIncludeAlts = sConfigMgr->GetOption<bool>("AiPlayerbot.CoaMind.IncludeAlts", true, false);
+    coaMindHold = sConfigMgr->GetOption<bool>("AiPlayerbot.CoaMind.Hold", true, false);
+    coaMindActions = sConfigMgr->GetOption<bool>("AiPlayerbot.CoaMind.Actions", true, false);
+    coaMindEvents = sConfigMgr->GetOption<bool>("AiPlayerbot.CoaMind.Events", true, false);
+    coaMindFloorSeconds = std::clamp<uint32>(sConfigMgr->GetOption<uint32>("AiPlayerbot.CoaMind.FloorSeconds", 60, false), 10, 600);
+    coaMindHoldSeconds = std::clamp<uint32>(sConfigMgr->GetOption<uint32>("AiPlayerbot.CoaMind.HoldSeconds", 60, false), 0, 300);
+    coaMindRaidRepliesMax =
+        std::clamp<uint32>(sConfigMgr->GetOption<uint32>("AiPlayerbot.CoaMind.RaidRepliesMax", 3, false), 1, 3);
+    coaMindRaidRepliesMin = std::clamp<uint32>(
+        sConfigMgr->GetOption<uint32>("AiPlayerbot.CoaMind.RaidRepliesMin", 2, false), 1, coaMindRaidRepliesMax);
+    coaMindPartyPaceSeconds =
+        std::clamp<uint32>(sConfigMgr->GetOption<uint32>("AiPlayerbot.CoaMind.PartyPaceSeconds", 3, false), 0, 120);
+    coaMindChannels = sConfigMgr->GetOption<bool>("AiPlayerbot.CoaMind.Channels", true, false);
+    coaMindChannelPerMinute =
+        std::clamp<uint32>(sConfigMgr->GetOption<uint32>("AiPlayerbot.CoaMind.ChannelPerMinute", 6, false), 0, 60);
+    coaMindChannelPlayerSeconds =
+        std::clamp<uint32>(sConfigMgr->GetOption<uint32>("AiPlayerbot.CoaMind.ChannelPlayerSeconds", 20, false), 5, 600);
+    coaMindChannelBotSeconds =
+        std::clamp<uint32>(sConfigMgr->GetOption<uint32>("AiPlayerbot.CoaMind.ChannelBotSeconds", 60, false), 10, 3600);
+    coaLivePvpStatsKeepDays = sConfigMgr->GetOption<uint32>("AiPlayerbot.CoaLive.PvpStatsKeepDays", 30, false);
+    coaLiveCitySquares = sConfigMgr->GetOption<bool>("AiPlayerbot.CoaLive.City.Squares", true, false);
+    coaLiveCitySquareMaxBots =
+        std::clamp<uint32>(sConfigMgr->GetOption<uint32>("AiPlayerbot.CoaLive.City.SquareMaxBots", 3, false), 1, 3);
+    coaSelfFoundStarterWeapon = sConfigMgr->GetOption<bool>("AiPlayerbot.CoaSelfFound.StarterWeapon", true);
+    coaSelfFoundRolls = sConfigMgr->GetOption<bool>("AiPlayerbot.CoaSelfFound.Rolls", true);
+    coaSelfFoundRollLog = sConfigMgr->GetOption<bool>("AiPlayerbot.CoaSelfFound.RollLog", false);
+    coaGiveToAlt = sConfigMgr->GetOption<bool>("AiPlayerbot.CoaGiveToAlt.Enable", true);
+    coaTrust = sConfigMgr->GetOption<bool>("AiPlayerbot.CoaTrust.Enable", true);
+    coaTrustKill = sConfigMgr->GetOption<uint32>("AiPlayerbot.CoaTrust.Kill", 1);
+    coaTrustBoss = sConfigMgr->GetOption<uint32>("AiPlayerbot.CoaTrust.Boss", 25);
+    coaTrustRaidBoss = sConfigMgr->GetOption<uint32>("AiPlayerbot.CoaTrust.RaidBoss", 100);
+    coaTrustRanks = sConfigMgr->GetOption<std::string>("AiPlayerbot.CoaTrust.Ranks", "0,100,500,1500,4000,10000");
+    {
+        uint32 from[6] = {};
+        if (!CoaTrustRules::ParseRanks(coaTrustRanks, from))
+        {
+            LOG_ERROR("server.loading", "AiPlayerbot.CoaTrust.Ranks: \"{}\" is not six rising numbers from 0: the "
+                      "default ranks are used.", coaTrustRanks);
+            coaTrustRanks = "0,100,500,1500,4000,10000";
+        }
+    }
+    coaLiveCityFishingPct = std::min<uint32>(sConfigMgr->GetOption<uint32>("AiPlayerbot.CoaLive.City.FishingPct", 10), 100);
     // Shared with the other CoA data files (in the .dist once).
     coaLiveDataDir = sConfigMgr->GetOption<std::string>("AiPlayerbot.CoaDataDir", "", false);
     coaLiveDataFiles = sConfigMgr->GetOption<bool>("AiPlayerbot.CoaDataFiles", true, false);

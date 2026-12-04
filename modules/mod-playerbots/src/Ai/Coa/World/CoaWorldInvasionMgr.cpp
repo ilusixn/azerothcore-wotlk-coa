@@ -23,6 +23,7 @@
  */
 
 #include "CoaWorldInvasion.h"
+#include "CoaWorldItemOrigin.h"
 
 #include "CoaWorldBots.h"
 #include "CoaWorldCapitalRaid.h"
@@ -509,7 +510,7 @@ namespace CoaWorld
                         { "place", slot.Site().name }, { "zone", slot.Site().zone },
                         { "minutes", std::to_string(settings.warning) } }, text), true);
 
-                LOG_INFO("module", "CoA World: {} announced at {} (level {}), in {} minutes", slot.plan->name,
+                LOG_INFO("playerbots.coa", "CoA World: {} announced at {} (level {}), in {} minutes", slot.plan->name,
                     slot.Site().name, slot.level, settings.warning);
             }
 
@@ -647,7 +648,7 @@ namespace CoaWorld
                 Map* map = sMapMgr->CreateBaseMap(site.mapId);
                 if (!map || map->Instanceable())
                 {
-                    LOG_ERROR("module", "CoA World: {} has no map {}", slot.plan->name, site.mapId);
+                    LOG_ERROR("playerbots.coa", "CoA World: {} has no map {}", slot.plan->name, site.mapId);
                     return false;
                 }
 
@@ -695,7 +696,7 @@ namespace CoaWorld
                         { "place", site.name }, { "zone", site.zone } }, text), true);
 
                 RecruitBots(slot);
-                LOG_INFO("module", "CoA World: {} started at {} (level {}, {} bots budget)", slot.plan->name, site.name,
+                LOG_INFO("playerbots.coa", "CoA World: {} started at {} (level {}, {} bots budget)", slot.plan->name, site.name,
                     slot.level, slot.botBudget);
                 LogEvent("invasion", "", Acore::StringFormat("{} started at {} (level {})", slot.plan->name, site.name,
                     slot.level));
@@ -802,7 +803,7 @@ namespace CoaWorld
 
                 ReleaseBots(slot.Owner(), settings.botsReturnHome);
                 Despawn(slot);
-                LOG_INFO("module", "CoA World: {} ended ({})", slot.plan->name, won ? "won" : "lost or stopped");
+                LOG_INFO("playerbots.coa", "CoA World: {} ended ({})", slot.plan->name, won ? "won" : "lost or stopped");
                 LogEvent("invasion", "", Acore::StringFormat("{} at {} {}", slot.plan->name,
                     slot.Site().name, won ? "won" : "ended"));
                 AddonPush(slot, "end");
@@ -882,7 +883,10 @@ namespace CoaWorld
                 if (player->CanStoreNewItem(NULL_BAG, NULL_SLOT, dest, itemId, count) == EQUIP_ERR_OK)
                 {
                     if (Item* item = player->StoreNewItem(dest, itemId, true))
+                    {
+                        CoaWorld::NoteItemOrigin(item, "invasion", 0);
                         player->SendNewItem(item, count, true, false);
+                    }
                     return;
                 }
 
@@ -896,6 +900,7 @@ namespace CoaWorld
                                    "Ta part du butin. Tes sacs \u00e9taient trop pleins pour la porter."));
                 if (Item* item = Item::CreateItem(itemId, count, player))
                 {
+                    CoaWorld::NoteItemOrigin(item, "invasion", 0);  // by mail: the mail keeps this origin
                     item->SaveToDB(trans);
                     draft.AddItem(item);
                 }

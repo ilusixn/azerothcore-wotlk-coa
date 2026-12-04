@@ -17,6 +17,7 @@ void AddSC_coa_world_travel();
 void AddSC_coa_world_server_first();
 void AddSC_coa_world_guilds();
 void AddSC_coa_world_density();
+void AddSC_coa_world_population();
 void AddSC_coa_world_events();
 void AddSC_coa_world_leveling();
 void AddSC_coa_world_state();
@@ -31,6 +32,7 @@ void AddSC_coa_world_capital_raid();
 void AddSC_coa_world_config_reload();
 void AddSC_coa_world_guild_ask();
 void AddSC_coa_world_chatter();
+void AddSC_coa_world_item_origin();
 
 void AddCoaWorldScripts()
 {
@@ -44,6 +46,7 @@ void AddCoaWorldScripts()
     AddSC_coa_world_server_first();
     AddSC_coa_world_guilds();
     AddSC_coa_world_density();
+    AddSC_coa_world_population();
     AddSC_coa_world_events();
     AddSC_coa_world_leveling();
     AddSC_coa_world_addon();
@@ -57,4 +60,5 @@ void AddCoaWorldScripts()
     AddSC_coa_world_config_reload();
     AddSC_coa_world_guild_ask();
     AddSC_coa_world_chatter();
+    AddSC_coa_world_item_origin();
 }

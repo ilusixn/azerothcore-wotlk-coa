@@ -6,6 +6,11 @@
 
 #include "CoaAltBags.h"
 #include "CoaKeySpells.h"
+#include "CoaQuickAsk.h"
+#include "CoaQuestTab.h"
+#include "CoaBotMute.h"
+#include "CoaAltGive.h"
+#include "CoaTrust.h"
 
 #include "Bag.h"
 #include "CoaAltAddon.h"
@@ -465,7 +470,9 @@ bool Command(PlayerbotAI* botAI, std::string const& command, std::string const& 
     bool const compare = command == "cmp";
     bool const slots = command == "bagslots" || command == "bagequip";
     bool const check = command == "bagcheck";
-    if (CoaKeySpells::Command(botAI, command, arg))
+    if (CoaKeySpells::Command(botAI, command, arg) || CoaQuickAsk::Command(botAI, command, arg) ||
+        CoaQuestTab::Command(botAI, command, arg) || CoaBotMute::Command(botAI, command, arg) ||
+        CoaTrust::Command(botAI, command, arg) || CoaAltGive::Command(botAI, command, arg))
         return true;
     if (!compare && !slots && !check && command != "bags" && command != "sell" && command != "destroy")
         return false;
@@ -517,14 +524,22 @@ bool Enqueue(PlayerbotAI* botAI, std::string const& request)
 {
     std::string const command = request.substr(0, request.find(' '));
     if (command != "cmp" && command != "bags" && command != "sell" && command != "destroy" && command != "bagslots" &&
-        command != "bagequip" && command != "bagcheck" && command != "keyspells" && command != "keepcd")
+        command != "bagequip" && command != "bagcheck" && command != "keyspells" && command != "keepcd" &&
+        command != "qa" && command != "qastate" && command != "qlog" && command != "turnin" && command != "qplan" &&
+        command != "mute" && command != "trust" && command != "give")
         return false;
     if (!botAI)
         return true;
-    std::lock_guard<std::mutex> guard(botAI->coaAltBagsLock);
-    if (botAI->coaAltBagsQueue.size() < CoaAltBags::QUEUE_MAX)
-        botAI->coaAltBagsQueue.push_back(request);
-    else if (command == "cmp")
+    {
+        std::lock_guard<std::mutex> guard(botAI->coaAltBagsLock);
+        if (botAI->coaAltBagsQueue.size() < CoaAltBags::QUEUE_MAX)
+        {
+            botAI->coaAltBagsQueue.push_back(request);
+            return true;
+        }
+    }
+    // The answer is sent after the lock (issue #3: a lock held while sending).
+    if (command == "cmp")
     {
         // Too many at once: answered at once, busy, so the addon stops waiting on it.
         uint32_t itemId = 0;

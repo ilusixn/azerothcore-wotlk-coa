@@ -535,6 +535,9 @@ public:
     bool autoLearnQuestSpells;
     bool autoTeleportForLevel;
     bool randomBotGroupNearby;
+    bool flyOnlyOutOfSight;
+    bool teleportOnlyOutOfSight;
+    bool standOffObjects;
     int32 enableRandomBotTrading;
     uint32 tweakValue;  // Debugging config
 
@@ -720,6 +723,7 @@ public:
     bool coaLiveMaintenanceSpread;  // AiPlayerbot.CoaLive.MaintenanceSpread: level-up maintenance a step a second
     bool coaLiveTrainerDedup;  // AiPlayerbot.CoaLive.TrainerDedup: each trainer's spell list walked once a round
     uint32 coaLiveTalentsPerUpdate;  // AiPlayerbot.CoaLive.TalentsPerUpdate (0: all CoA talents at once)
+    bool coaLiveFarMapsAllow;  // AiPlayerbot.CoaLive.FarMaps.Allow: random bots on maps 530 and 571 (CoaFarMapRules.h)
     bool coaLiveNightBankEnable;  // AiPlayerbot.CoaLive.NightBank.Enable (playerbots_coa_night_lines)
     bool coaLiveDebugIgnoreRealPlayer;  // AiPlayerbot.CoaLive.Debug.IgnoreRealPlayer (hidden test key, bench only)
     bool coaLiveCityEnable;  // AiPlayerbot.CoaLive.City.Enable (L2 City Life)
@@ -740,9 +744,56 @@ public:
     std::string coaLiveLootNeedAskTestPlayer;  // .TestPlayer: bench only, this character counts as a real player
     std::string coaLiveLootNeedAskTestAnswer;  // .TestAnswer: bench only, its answer (yes, no, none)
     uint32 coaLiveChannelClassAnswers;  // AiPlayerbot.CoaLive.ChannelQuestions.ClassAnswers: bots answering the class question
-    bool coaLiveHealRequest;       // AiPlayerbot.CoaLive.HealRequest.Enable: a healer bot heals a player asking for it
+    bool coaLiveHealRequest;       // AiPlayerbot.CoaLive.HealRequest.Enable: "heal please", the healers bring it to full
+    bool coaLiveCcRequest;         // AiPlayerbot.CoaLive.CcRequest.Enable: "cc please", one bot CCs the player's target
+    bool coaLiveTauntRequest;      // AiPlayerbot.CoaLive.TauntRequest.Enable: "taunt please", the tank taunts it
+    bool coaLiveWhisperEscape;     // AiPlayerbot.CoaLive.WhisperEscape.Enable: a long whisper talk ends on an excuse
     bool coaKeySpells;             // AiPlayerbot.CoaKeySpells.Enable: the addon's key spells bar (keyspells, keepcd)
+    bool coaQuestLog;              // AiPlayerbot.CoaQuestLog.Enable: the addon's group Quests tab (qlog, turnin)
     bool coaCursedFormUpkeep;      // AiPlayerbot.CoaCursedFormUpkeep: a Bloodmage Eternal tank keeps its Cursed Form
+    bool coaStartupCheckOnly = false;  // AiPlayerbot.StartupCheckOnly (or CoA.ValidationMode): load, no bot at all
+    bool coaCapsAddon = true;      // AiPlayerbot.CoaCaps.Addon: the addon's "CAPS?" (is Dungeon Clear built in)
+    // CoA Live 3.1.6
+    bool coaPetPassiveOnStay = true;  // AiPlayerbot.CoaPetPassiveOnStay: "stay" sets the bot's pets passive
+    bool coaHearthWithMaster = true;  // AiPlayerbot.CoaHearthWithMaster: the master's bots hearth with him
+    uint32 coaLiveCityPostChancePct = 25;   // AiPlayerbot.CoaLive.City.PostChancePct: a long post at a station
+    uint32 coaLiveCityPostMinMinutes = 20;  // AiPlayerbot.CoaLive.City.PostMinMinutes
+    uint32 coaLiveCityPostMaxMinutes = 60;  // AiPlayerbot.CoaLive.City.PostMaxMinutes
+    uint32 coaLiveCityFishingPct = 10;      // AiPlayerbot.CoaLive.City.FishingPct: a stop at the city's water
+    bool coaSelfFoundStarterWeapon = true;
+    bool coaSelfFoundRolls = true;     // AiPlayerbot.CoaSelfFound.Rolls: a self-found bot needs its upgrades, greeds the rest
+    bool coaSelfFoundRollLog = false;  // AiPlayerbot.CoaSelfFound.RollLog: each bot vote and simulated-dungeon gift logged  // AiPlayerbot.CoaSelfFound.StarterWeapon: once, for a bot with none
+    bool coaMute = true;       // AiPlayerbot.CoaMute.Enable: the addon's Mute button (CoaBotMute)
+    bool coaGiveToAlt = true;  // AiPlayerbot.CoaGiveToAlt.Enable: "give" an item from an alt to another (CoaAltGive)
+    bool coaTrust = true;      // AiPlayerbot.CoaTrust.Enable: the trust of a player in his bots (CoaTrust)
+    uint32 coaTrustKill = 1;        // AiPlayerbot.CoaTrust.Kill: points for a monster killed together
+    uint32 coaTrustBoss = 25;       // AiPlayerbot.CoaTrust.Boss: for a boss outside a raid
+    uint32 coaTrustRaidBoss = 100;  // AiPlayerbot.CoaTrust.RaidBoss: for a raid boss
+    std::string coaTrustRanks = "0,100,500,1500,4000,10000";  // AiPlayerbot.CoaTrust.Ranks: where each rank starts
+    bool coaLiveCitySquares = true;        // AiPlayerbot.CoaLive.City.Squares: bots on the capitals' squares (3.2.2)
+    uint32 coaLiveCitySquareMaxBots = 3;   // AiPlayerbot.CoaLive.City.SquareMaxBots: at most this many on one (1 to 3)
+    uint32 coaLivePvpStatsKeepDays = 30;  // AiPlayerbot.CoaLive.PvpStatsKeepDays: battleground stats kept (0: never purged)
+    bool coaLfgRolePriority = true;  // AiPlayerbot.CoaLfgRolePriority: a bot of the missing role queues first (3.2.1)
+    uint32 coaLiveStrandedMinutes = 10;  // AiPlayerbot.CoaLive.StrandedMinutes: a stranded random bot freed (3.3.1)
+    bool coaLiveLootNeedRecipe = true;  // AiPlayerbot.CoaLive.LootNeedRecipe: Need on a recipe it can learn (3.3.1)
+    bool coaLiveInviteFinderLevel = true;  // AiPlayerbot.CoaLive.InviteFinderLevel: an invited bot fits the Dungeon Finder (3.3.2)
+    // CoA Mind, the game side (IA MIND+ L2, 3.4, CoA SquidBot): under AiPlayerbot.CoaMind.Enable (0 by default)
+    bool coaMindGuild = true;           // AiPlayerbot.CoaMind.Guild: guild lines too (3.5)
+    bool coaMindGroup = true;           // AiPlayerbot.CoaMind.Group: party lines and a targeted /say, not only whispers
+    bool coaMindIncludeAlts = true;     // AiPlayerbot.CoaMind.IncludeAlts: the player's own alts talk too (3.5)
+    bool coaMindHold = true;            // AiPlayerbot.CoaMind.Hold: the bot stands and faces its player while they talk
+    bool coaMindActions = true;         // AiPlayerbot.CoaMind.Actions: invite, follow, wait, checked by the code
+    bool coaMindEvents = true;          // AiPlayerbot.CoaMind.Events: moments lived together, noted by the code
+    uint32 coaMindFloorSeconds = 60;    // AiPlayerbot.CoaMind.FloorSeconds: the bot that answered keeps the floor
+    uint32 coaMindHoldSeconds = 60;     // AiPlayerbot.CoaMind.HoldSeconds: after the last line
+    uint32 coaMindRaidRepliesMin = 2;    // AiPlayerbot.CoaMind.RaidRepliesMin: bots surely answering it (3.4.2)
+    uint32 coaMindRaidRepliesMax = 3;    // AiPlayerbot.CoaMind.RaidRepliesMax: bots answering one raid/bg line
+    uint32 coaMindPartyPaceSeconds = 3;   // AiPlayerbot.CoaMind.PartyPaceSeconds: one model answer per player
+    bool coaMindChannels = true;            // AiPlayerbot.CoaMind.Channels: one bot answers in Zone, General, LFG
+    uint32 coaMindChannelPerMinute = 6;     // AiPlayerbot.CoaMind.ChannelPerMinute: channel answers to Ollama
+    uint32 coaMindChannelPlayerSeconds = 20;  // AiPlayerbot.CoaMind.ChannelPlayerSeconds: per player
+    uint32 coaMindChannelBotSeconds = 60;   // AiPlayerbot.CoaMind.ChannelBotSeconds: per bot
+    bool coaLiveQuestFollowNotice = true;  // AiPlayerbot.CoaLive.QuestFollowNotice: a group bot says why it skips a quest (3.3.2)
     // ---- end of CoA Live ----
 
     // ---- CoA World (LoadCoaWorldConfig, CoaWorldConfig.cpp) ----

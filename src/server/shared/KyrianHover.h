@@ -11,9 +11,12 @@ namespace KyrianHover
     void EndForCharge(Player* player);
 
     constexpr std::uint8_t Race = 107;
+    constexpr std::uint8_t HarpyRace = 56;      // user 11-30: the Harpy flies like the Kyrian, flapping her arms (her FlyStand / FlyRun)
     constexpr std::uint8_t QirajiRace = 88;     // the Qiraji fly with the same wings
-    constexpr bool IsHoverRace(std::uint8_t race) { return race == Race || race == QirajiRace; }
+    constexpr bool IsHoverRace(std::uint8_t race) { return race == Race || race == QirajiRace || race == HarpyRace; }
     constexpr std::uint32_t Ability = 111100;
+    constexpr std::uint32_t HarpyAbility = 15000565;    // the Harpy's own copy ("Take Wing", tsq/gen_racials.py), same script
+    constexpr std::uint32_t AbilityFor(std::uint8_t race) { return race == HarpyRace ? HarpyAbility : Ability; }
     constexpr std::uint32_t Wings = 111101;
     constexpr std::uint32_t StunImmunity = 111102;
     constexpr std::uint32_t Descent = 111103;

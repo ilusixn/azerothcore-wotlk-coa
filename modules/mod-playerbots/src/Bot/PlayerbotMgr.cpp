@@ -6,7 +6,7 @@
 
 #include "PlayerbotMgr.h"
 #include "CoaSpecialization.h"
-#include "CoaBotRacePolicy.h"
+#include "CoaBotRaces.h"
 #include "CoaBotControlRules.h"
 #include "BroadcastHelper.h"
 #include "ChannelMgr.h"
@@ -27,6 +27,7 @@
 #include "PlayerbotOperations.h"
 #include "PlayerbotRepository.h"
 #include "CoaMissionMgr.h"
+#include "CoaLive.h"
 #include "PlayerbotSecurity.h"
 #include "PlayerbotTextMgr.h"
 #include "PlayerbotWorldThreadProcessor.h"
@@ -140,8 +141,7 @@ void PlayerbotHolder::AddPlayerBot(ObjectGuid playerGuid, uint32 masterAccountId
     if (!masterAccountId)
     {
         CharacterCacheEntry const* character = sCharacterCache->GetCharacterCacheByGuid(playerGuid);
-        if (!character || !IsCoaBotRaceAllowed(character->Race, sPlayerbotAIConfig.customRacesForBots,
-                                             sPlayerbotAIConfig.excludedBotRaces))
+        if (!character || !CoaBotRaces::Allowed(character->Race))
             return;
     }
 
@@ -259,8 +259,7 @@ void PlayerbotHolder::HandlePlayerBotLoginCallback(PlayerbotLoginQueryHolder con
     if (!holder.GetMasterAccountId())
     {
         CharacterCacheEntry const* character = sCharacterCache->GetCharacterCacheByGuid(holder.GetGuid());
-        if (!character || !IsCoaBotRaceAllowed(character->Race, sPlayerbotAIConfig.customRacesForBots,
-                                             sPlayerbotAIConfig.excludedBotRaces))
+        if (!character || !CoaBotRaces::Allowed(character->Race))
         {
             PlayerbotHolder::botLoading.erase(holder.GetGuid());
             return;
@@ -502,6 +501,7 @@ void PlayerbotHolder::LogoutPlayerBot(ObjectGuid guid)
             std::string message = PlayerbotTextMgr::instance().GetBotTextOrDefault(
                 "goodbye", "Goodbye!", {});
             botAI->TellMaster(message);
+            CoaLive::BeforeBotLogout(bot);              // CoA Live: its goodbye to its guild, while it is whole
             RemoveFromPlayerbotsMap(guid);              // deletes bot player ptr inside this WorldSession PlayerBotMap
             botWorldSessionPtr->LogoutPlayer(true);     // this will delete the bot Player object and PlayerbotAI object
             delete botWorldSessionPtr;                  // finally delete the bot's WorldSession
@@ -1286,53 +1286,15 @@ std::vector<std::string> PlayerbotHolder::HandlePlayerbotCommand(char const* arg
         if (!charname)
         {
             messages.push_back(
-                "addclass: invalid CLASSNAME(warrior/paladin/hunter/rogue/priest/shaman/mage/warlock/druid/dk)");
+                "addclass: invalid CLASSNAME (warrior/paladin/hunter/rogue/priest/shaman/mage/warlock/druid/dk, or a "
+                "CoA class: barbarian, witchdoctor, sun ...)");
             return messages;
         }
-        uint8 claz;
-        if (!strcmp(charname, "warrior"))
+        // 3.2.3: the CoA classes too, by name (the AddClass accounts of a CoA realm hold only them).
+        uint8 claz = AddclassClassFromName(charname);
+        if (!claz)
         {
-            claz = 1;
-        }
-        else if (!strcmp(charname, "paladin"))
-        {
-            claz = 2;
-        }
-        else if (!strcmp(charname, "hunter"))
-        {
-            claz = 3;
-        }
-        else if (!strcmp(charname, "rogue"))
-        {
-            claz = 4;
-        }
-        else if (!strcmp(charname, "priest"))
-        {
-            claz = 5;
-        }
-        else if (!strcmp(charname, "shaman"))
-        {
-            claz = 7;
-        }
-        else if (!strcmp(charname, "mage"))
-        {
-            claz = 8;
-        }
-        else if (!strcmp(charname, "warlock"))
-        {
-            claz = 9;
-        }
-        else if (!strcmp(charname, "druid"))
-        {
-            claz = 11;
-        }
-        else if (!strcmp(charname, "dk"))
-        {
-            claz = 6;
-        }
-        else
-        {
-            messages.push_back("Error: Invalid Class. Try again.");
+            messages.push_back("Error: Invalid Class (or a beginning shared by two CoA classes). Try again.");
             return messages;
         }
         //  Added for gender choice : Parsing gender

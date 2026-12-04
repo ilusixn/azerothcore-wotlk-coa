@@ -161,6 +161,8 @@ public:
     bool IsRandomBot(Player* bot);
     // CoA World (CoA Monde session), density: this bot's time in the world ends now.
     void CoaRetireBot(uint32 bot);
+    // CoA World, population: the accounts AddRandomBots logs in (RNDbot type, not AddClass).
+    std::vector<uint32> const& CoaLoginAccounts() const { return rndBotTypeAccounts; }
     bool IsRandomBot(ObjectGuid::LowType bot);
     bool IsAddclassBot(Player* bot);
     bool IsAddclassBot(ObjectGuid::LowType bot);
@@ -179,7 +181,10 @@ public:
     // A group whose random bots wait for their player (AiPlayerbot.CoaOrphanGroupReleaseDelay): a character of a
     // player's account is in it and none of the players is connected, not even in a battleground or on a loading
     // screen. Never a battleground or dungeon finder group. Only reads, so map threads may ask too.
-    bool CoaIsOrphanGroup(Group const* group);
+    // left (3.3.1): set when the group is orphan because its player left it (/leave), not because he is offline.
+    bool CoaIsOrphanGroup(Group const* group, bool* left = nullptr);
+    // A real player (not a bot, or a selfbot) connected among its members.
+    static bool CoaGroupHasRealPlayer(Group const* group);
     // World thread, every tick: every 10 s, the random bots of the groups orphaned for that delay leave them.
     void CoaReleaseOrphanGroups();
     Player* GetRandomPlayer();
@@ -197,7 +202,11 @@ public:
     void SetTradeDiscount(Player* bot, Player* master, uint32 value);
     uint32 GetTradeDiscount(Player* bot, Player* master);
     void Refresh(Player* bot);
+    // CoA 3.3.1: every teleport for level (a level up, the timer, a revive, a refresh...) and for grinding never arrives
+    // within 150 yards of a real player (AiPlayerbot.CoaLive.LevelupTeleportGuard); the departure never had one.
     void RandomTeleportForLevel(Player* bot);
+    void RandomTeleportForLevelUp(Player* bot);  // CoA 3.3: the level up's (AutoTeleportForLevel), the same since 3.3.1
+    void TeleportForLevel(Player* bot);
     void RandomTeleportGrindForLevel(Player* bot);
     void RandomTeleportForRpg(Player* bot);
     uint32 GetMaxAllowedBotCount();
@@ -229,6 +238,9 @@ public:
     bool IsNearLfgPlayerLevels(TeamId team, uint32 dungeonId, uint32 level);
     // A queued real player of this team still lacks a tank or a healer: damage dealers hold back.
     std::array<std::atomic<bool>, 2> LfgNeedTankOrHeal{};
+    // 3.2.1: the same, role by role (CoaLfgRolePriority: a bot of the missing role queues first).
+    std::array<std::atomic<bool>, 2> LfgNeedTank{};
+    std::array<std::atomic<bool>, 2> LfgNeedHeal{};
     void CheckBgQueue();
     // How many healer and damage bots the rated solo queues real players wait in still need (CheckBgQueue).
     void CountRatedSoloNeeds();
@@ -251,7 +263,9 @@ public:
     float getActivityMod() { return activityMod; }
     float getActivityPercentage() { return activityMod * 100.0f; }
     void setActivityPercentage(float percentage) { activityMod = percentage / 100.0f; }
-    static uint8 GetTeamClassIdx(bool isAlliance, uint8 claz) { return isAlliance * 20 + claz; }
+    // CoA 3.2.2 (Dungeon Clear, issue 62): the CoA classes go up to 32 (MAX_CLASSES 33); "isAlliance * 20" put a Horde
+    // class of 21 and more in the bucket of the Alliance class 20 below it (.playerbots addclass drew the other side).
+    static uint8 GetTeamClassIdx(bool isAlliance, uint8 claz) { return isAlliance * MAX_CLASSES + claz; }
 
     void PrepareAddclassCache();
     void Init();
@@ -331,6 +345,10 @@ private:
     time_t DelayLoginBotsTimer;
     time_t printStatsTimer;
     std::unordered_map<ObjectGuid::LowType, time_t> coaOrphanGroups;  // group -> since when it has been orphaned
+    // 3.3.1: the groups of random bots a real player was seen in (CoaReleaseOrphanGroups, world thread); read by
+    // CoaIsOrphanGroup from the map threads too, hence the lock.
+    std::unordered_set<ObjectGuid::LowType> coaPlayerGroups;
+    std::mutex coaPlayerGroupsLock;
     // Low level bots: their last experience mark and since when (ProcessBot), in memory only: after a restart the
     // check just starts over. World thread; a bot's entry goes when it logs out.
     std::unordered_map<uint32, std::pair<uint32, uint32>> coaXpTrack;  // bot -> (progress, since)
@@ -340,7 +358,7 @@ private:
     bool ProcessBot(uint32 bot);
     void ScheduleRandomize(uint32 bot, uint32 time);
     void RandomTeleport(Player* bot);
-    void RandomTeleport(Player* bot, std::vector<WorldLocation>& locs, bool hearth = false);
+    void RandomTeleport(Player* bot, std::vector<WorldLocation>& locs, bool hearth = false, bool guardArrival = false);
     uint32 GetZoneLevel(uint16 mapId, float teleX, float teleY, float teleZ);
     std::vector<WorldLocation> GetPlayerZoneTeleportLocations(std::vector<WorldLocation> const& locs, Player* bot);
     void UpdatePlayerZones();
@@ -377,5 +395,8 @@ private:
 };
 
 #define sRandomPlayerbotMgr RandomPlayerbotMgr::instance()
+
+// CoA 3.2.2: a random bot with no player for master never teleports to map 530 or 571 (OnPlayerBeforeTeleport).
+bool CoaRefusesFarMap(Player* bot, uint32 mapId);
 
 #endif

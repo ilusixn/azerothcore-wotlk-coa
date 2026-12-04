@@ -5,11 +5,27 @@
  */
 
 #include "PlayerbotAI.h"
+#include "CoaWorldItemOrigin.h"
+#include "CoaBotRaces.h"
 #include "CoaKeySpells.h"
+#include "CoaLiveMind.h"
 
 #include "CoaLive.h"
+#include "CoaCityLife.h"
 #include "CoaChatRules.h"
 #include "CoaPet.h"
+#include "CoaHearthWithMaster.h"
+#include "CoaBotMute.h"
+#include "CoaAltGive.h"
+#include "CoaEconomyRules.h"
+#include "CoaWorldBots.h"
+#include "CoaClassicBags.h"
+#include "CoaQuestNotice.h"
+#include "CoaFishingGear.h"
+#include "CoaSafeMoveRules.h"
+#include "CoaBotWhy.h"
+#include "CoaStranded.h"
+#include "CoaMoveAudit.h"
 #include "CurrentTargetValue.h"
 
 #include <set>
@@ -430,6 +446,9 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
         return;
     }
 
+    // The hearthstone used with the master (AiPlayerbot.CoaHearthWithMaster): before the cast wait below.
+    CoaHearthWithMaster::Tick(this);
+
     // Handle a spell that is still in its preparing phase (including channeled spells).
     Spell* currentSpell = bot->GetCurrentSpell(CURRENT_GENERIC_SPELL);
     if (!currentSpell)
@@ -572,6 +591,18 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
     CoaLootCompanionTick(this);
     // The alt's class and craft books, used by themselves ("pet auto on", CoA Pets).
     CoaPet::Tick(this);
+    // A fishing pole left in hand gives way to a weapon in a fight or a group (CoaFishingGear).
+    CoaFishingGear::Tick(this);
+    // The empty Portable Holes of a Classic realm's random bot give way to a Classic bag (CoaClassicBags).
+    CoaClassicBags::Tick(this);
+    // A group bot that does not follow its player's quest says why, a second after the others (CoaQuestNotice).
+    CoaQuestNotice::Tick();
+    // The night bench of the odd moves (AiPlayerbot.CoaMoveAudit, off by default): a sample of the bot.
+    CoaMoveAudit::Tick(this);
+    // ".squidbots why" (AiPlayerbot.CoaWhy.Enable): where the bot stands still since when.
+    CoaBotWhy::Tick(this);
+    // A random bot still for AiPlayerbot.CoaLive.StrandedMinutes with nothing to wait for: back to its own life.
+    CoaStranded::Tick(this);
     // The CoA talents left by a capped rebuild (AiPlayerbot.CoaLive.TalentsPerUpdate).
     CoaTalentsTick(bot);
     // The level-up maintenance spread over the next updates (AiPlayerbot.CoaLive.MaintenanceSpread).
@@ -617,7 +648,11 @@ void PlayerbotAI::UpdateAIGroupMaster()
     if (master)
         masterBotAI = GET_PLAYERBOT_AI(master);
 
-    if (!master || (masterBotAI && !IsSelfBot(master)))
+    // 3.3.1: a random bot of a group its player left gets no bot for master (it followed it and never left the
+    // group); the group goes at the orphan release (AiPlayerbot.CoaOrphanGroupReleaseDelay).
+    bool const orphanKept = !master && sRandomPlayerbotMgr.IsRandomBot(bot) &&
+                            sPlayerbotAIConfig.coaOrphanGroupReleaseDelay && sRandomPlayerbotMgr.CoaIsOrphanGroup(group);
+    if (!orphanKept && (!master || (masterBotAI && !IsSelfBot(master))))
     {
         Player* newMaster = FindNewMaster();
         if (newMaster)
@@ -794,6 +829,10 @@ void PlayerbotAI::UpdateAIInternal([[maybe_unused]] uint32 elapsed, bool minimal
 
     HandleCommands();
     CoaAltBags::Drain(this);
+    // Items given by another alt of the master, stored here (AiPlayerbot.CoaGiveToAlt.Enable).
+    CoaAltGive::Tick(this);
+    // CoA Economy 3.4.2: a trade window's status, before anything can put the update off (IA MIND+'s hold).
+    CoaRunTradeStatus();
 
     // logout if logout timer is ready or if instant logout is possible
     if (bot->GetSession()->isLogingOut())
@@ -841,6 +880,14 @@ void PlayerbotAI::UpdateAIInternal([[maybe_unused]] uint32 elapsed, bool minimal
     masterIncomingPacketHandlers.Handle(helper);
     masterOutgoingPacketHandlers.Handle(helper);
 
+    // IA MIND+ (AiPlayerbot.CoaMind.Hold): a random bot a real player talks with stays by them, facing them; never
+    // in combat, and its own plans wait until the talk ends (CoaLiveMind.cpp).
+    if (CoaLiveMind::HoldTick(bot))
+    {
+        SetNextCheckDelay(1000);
+        return;
+    }
+
     DoNextAction(minimal);
 
     if (pmo)
@@ -851,6 +898,32 @@ void PlayerbotAI::UpdateAIInternal([[maybe_unused]] uint32 elapsed, bool minimal
 // because TellMaster drops a line said less than 2 s before, so the master's list commands start from a clean slate;
 // and a command waited for the next AI update, up to 18 s while the bot eats or drinks (as an invitation did), so the
 // master's commands wake it, at most once a second.
+// CoA Economy 3.4.2: the trade window's statuses of the bot, in order, as the "trade status" trigger ran them (accept
+// trade, then equip upgrades), but at once: the trigger's action waited in the engine's queue and could expire there.
+void PlayerbotAI::CoaRunTradeStatus()
+{
+    std::vector<WorldPacket> statuses;
+    {
+        std::lock_guard<std::mutex> lock(coaTradeLock);
+        if (coaTradeStatus.empty())
+            return;
+        statuses.swap(coaTradeStatus);
+    }
+    for (WorldPacket const& received : statuses)
+    {
+        WorldPacket packet(received);
+        packet.rpos(0);
+        uint32 status = 0;
+        if (packet.size() >= 4)
+            packet >> status;
+        packet.rpos(0);
+        Event event("trade status", packet);
+        bool const done = DoSpecificAction("accept trade", event, true);
+        DoSpecificAction("equip upgrades packet action", event, true);
+        CoaWorld::LogEvent("trade", bot->GetName(), CoaEconomyRules::TradeTraceText(status, done));
+    }
+}
+
 void PlayerbotAI::OnMasterCommand(std::string const& filtered, Player* fromPlayer)
 {
     if (!fromPlayer || fromPlayer != master || GET_PLAYERBOT_AI(fromPlayer))
@@ -1626,6 +1699,19 @@ void PlayerbotAI::HandleBotOutgoingPacket(WorldPacket const& packet)
     if (packet.GetOpcode() == SMSG_GROUP_INVITE)
         SetNextCheckDelay(0);
 
+    // CoA Economy 3.4.2: a trade window's status is run at the next update, outside the engine's queue, where
+    // "accept trade" lost its turn and expired (a random bot never opened a player's window). CoaRunTradeStatus.
+    if (packet.GetOpcode() == SMSG_TRADE_STATUS)
+    {
+        {
+            std::lock_guard<std::mutex> lock(coaTradeLock);
+            if (CoaEconomyRules::TradeStatusQueued(uint32(coaTradeStatus.size())))
+                coaTradeStatus.push_back(packet);
+        }
+        SetNextCheckDelay(0);
+        return;
+    }
+
     // A real player turned down the bot's invite: a word back (AiPlayerbot.CoaLive.PlayerReplies.Enable).
     if (packet.GetOpcode() == SMSG_GROUP_DECLINE)
     {
@@ -2021,11 +2107,29 @@ void PlayerbotAI::DoNextAction(bool min)
                     pet->ToggleAutocast(info, !instance);
         }
 
-        // A bot standing still indoors gets off its mount: one stayed mounted in the Scarlet Raven Tavern
-        // (jealous-sound/azerothcore-wotlk-coa#6802).
-        if (bot->IsMounted() && !bot->isMoving() && !bot->IsInFlight() && !bot->GetTransport() && !bot->IsOutdoors())
+        // A bot indoors gets off its mount: one stayed mounted in the Scarlet Raven Tavern
+        // (jealous-sound/azerothcore-wotlk-coa#6802). 3.2.3 (the user: bots riding inside inns): walking too, so it
+        // walks in (CoaSafeMove::IndoorDismount); CheckMountState never mounts it again indoors.
+        // In a dungeon or a raid, still only, as in 3.2.2.
+        if (CoaSafeMove::IndoorDismount(bot->IsMounted(), bot->IsOutdoors(), bot->IsInFlight(), bot->GetTransport(),
+                                        bot->InBattleground()) &&
+            (!bot->GetMap()->Instanceable() || !bot->isMoving()))
             bot->RemoveAurasByType(SPELL_AURA_MOUNTED);
 
+        // CoA 3.3.1: the end of a flight, for the landing below (LandsAfterTaxi) and the RPG's flight status.
+        if (bot->IsInFlight())
+            coaTaxiFlightMs = std::max<uint32>(1, getMSTime());
+        uint32 const sinceFlight = coaTaxiFlightMs ? getMSTimeDiff(coaTaxiFlightMs, getMSTime()) : UINT32_MAX;
+        if (coaTaxiFlightMs && !bot->IsInFlight() && !bot->IsBeingTeleported() &&
+            bot->GetMotionMaster()->GetCurrentMovementGeneratorType() != FLIGHT_MOTION_TYPE)
+        {
+            // Landed, the RPG still "in flight" (its status update may come minutes later): idle now, a new plan.
+            if (rpgInfo.GetStatus() == RPG_TRAVEL_FLIGHT)
+                if (auto const* flight = std::get_if<NewRpgInfo::TravelFlight>(&rpgInfo.data); flight && flight->inFlight)
+                    rpgInfo.ChangeToIdle();
+            if (sinceFlight > CoaSafeMove::TAXI_LANDING_MS)
+                coaTaxiFlightMs = 0;
+        }
         // A bot out of a taxi kept its flying or gravity flag and floated over the flight master: it sends no landing
         // packet (Orgrimmar, jealous-sound/azerothcore-wotlk-coa#6261).
         if (!bot->IsInFlight() && !bot->GetTransport() && !bot->IsInWater() && !bot->HasAuraType(SPELL_AURA_FLY) &&
@@ -2035,6 +2139,32 @@ void PlayerbotAI::DoNextAction(bool min)
             bot->SetDisableGravity(false);
             bot->RemoveUnitMovementFlag(MOVEMENTFLAG_FLYING);
             bot->GetMotionMaster()->MoveFall();
+        }
+        // 3.1.8 (move audit of 20/11): off a taxi without those flags, a bot still stood at the height of the path's
+        // last node, up to a few yards over the ground, for minutes (Morgan's Vigil, Darkshire, Thelsamar). A still
+        // bot out of flight, out of water and transport, outdoors, over its floor (CoaSafeMove::DropsToFloor) falls.
+        else if (!bot->IsInFlight() && !bot->GetTransport() && !bot->GetVehicle() && !bot->IsInWater() &&
+                 !bot->IsFlying() && !bot->IsFalling() && !bot->isMoving() && bot->IsAlive() &&
+                 !bot->IsBeingTeleported() && !bot->HasAuraType(SPELL_AURA_FLY) &&
+                 // Levitation and hover keep it up on purpose.
+                 !bot->HasAuraType(SPELL_AURA_HOVER) && !bot->HasUnitMovementFlag(MOVEMENTFLAG_HOVER))
+        {
+            // Every 2 s per bot at most: the floor under it is a query. Per map thread, no lock; bounded.
+            static thread_local std::unordered_map<uint64, uint32> nextDropCheck;
+            if (nextDropCheck.size() > 4096)
+                nextDropCheck.clear();
+            uint32 const nowMs = getMSTime();
+            uint32& next = nextDropCheck[bot->GetGUID().GetRawValue()];
+            if (!next || getMSTimeDiff(next, nowMs) < 0x80000000u)
+            {
+                next = nowMs + 2000;
+                float const floorZ = bot->GetFloorZ();
+                LiquidData const& liquid = bot->GetLiquidData();
+                bool const waterBelow = liquid.Level > INVALID_HEIGHT && liquid.Level >= floorZ;
+                if (CoaSafeMove::DropsToFloor(bot->GetPositionZ(), floorZ, bot->IsOutdoors(), waterBelow) ||
+                    CoaSafeMove::LandsAfterTaxi(bot->GetPositionZ(), floorZ, waterBelow, sinceFlight))
+                    bot->GetMotionMaster()->MoveFall();
+            }
         }
     }
 
@@ -2081,7 +2211,9 @@ void PlayerbotAI::DoNextAction(bool min)
     }
     else if (bot->m_movementInfo.HasMovementFlag(MOVEMENTFLAG_WALKING))
         bot->m_movementInfo.RemoveMovementFlag(MOVEMENTFLAG_WALKING);
-    else if ((nextAICheckDelay < 1000) && bot->IsSitState() && !(bot->GetInterruptMask() & AURA_INTERRUPT_FLAG_NOT_SEATED))
+    // CoA 3.2.2 (the user: bots standing on chairs): not out of its City Life seat while it holds it.
+    else if ((nextAICheckDelay < 1000) && bot->IsSitState() && !(bot->GetInterruptMask() & AURA_INTERRUPT_FLAG_NOT_SEATED) &&
+             !CoaCityLife::KeepsSeated(this))
         bot->SetStandState(UNIT_STAND_STATE_STAND);
 
     bool hasMountAura = bot->HasAuraType(SPELL_AURA_MOD_INCREASE_MOUNTED_SPEED) ||
@@ -3794,6 +3926,9 @@ bool PlayerbotAI::TellError(std::string const text, PlayerbotSecurityLevel secur
 // greetings reach a real master.
 bool PlayerbotAI::MasterWantsThis()
 {
+    // Muted by its master (AiPlayerbot.CoaMute.Enable): only the answers to his commands, no greeting.
+    if (CoaBotMute::IsMuted(bot))
+        return time(nullptr) - lastCommandAt <= 10;
     if (sPlayerbotAIConfig.botsWhisperPublic || greeting)
         return true;
     Player* master = GetMaster();
@@ -3830,6 +3965,10 @@ bool PlayerbotAI::IsTellAllowed(PlayerbotSecurityLevel securityLevel)
 
     return true;
 }
+
+void PlayerbotAI::HushNextAck() { coaAckHush.Arm(GameTime::GetGameTimeMS().count()); }
+
+bool PlayerbotAI::TakeAckHush() { return coaAckHush.Take(GameTime::GetGameTimeMS().count()); }
 
 bool PlayerbotAI::TellMaster(std::ostringstream& stream, PlayerbotSecurityLevel securityLevel)
 {
@@ -4554,6 +4693,10 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
     // bot->ClearUnitState(UNIT_STATE_CHASE);
     // bot->ClearUnitState(UNIT_STATE_FOLLOW);
 
+    // CoA 3.2.2 (bench of 3606e5be: 3 seat holders of 4 stood up): out of a fight, a bot seated at its City Life
+    // station casts nothing (its buffs wait for the end of its stay) instead of standing up for the spell.
+    if (!bot->IsInCombat() && !bot->IsStandState() && CoaCityLife::KeepsSeated(this))
+        return false;
     bool failWithDelay = false;
     if (!bot->IsStandState())
     {
@@ -4809,6 +4952,10 @@ bool PlayerbotAI::CastSpell(uint32 spellId, float x, float y, float z, Item* ite
     // bot->ClearUnitState(UNIT_STATE_CHASE);
     // bot->ClearUnitState(UNIT_STATE_FOLLOW);
 
+    // CoA 3.2.2 (bench of 3606e5be: 3 seat holders of 4 stood up): out of a fight, a bot seated at its City Life
+    // station casts nothing (its buffs wait for the end of its stay) instead of standing up for the spell.
+    if (!bot->IsInCombat() && !bot->IsStandState() && CoaCityLife::KeepsSeated(this))
+        return false;
     bool failWithDelay = false;
     if (!bot->IsStandState())
     {
@@ -5347,8 +5494,9 @@ bool IsAlliance(uint8 race)
     if (race <= RACE_DRAENEI)
         return false;
 
+    // The server's AiPlayerbot.BotRace.<id> line may set the side of an added race (side=alliance or side=horde).
     ChrRacesEntry const* entry = sChrRacesStore.LookupEntry(race);
-    return entry && entry->TeamID == 7;
+    return CoaBotRace::IsAllianceWith(CoaBotRaces::Get(race), race, entry && entry->TeamID == 7);
 }
 
 Player* PlayerbotAI::FindNewMaster()
@@ -6946,9 +7094,7 @@ void PlayerbotAI::EnchantItemT(uint32 spellid, uint8 slot)
         return;
     }
 
-    bot->ApplyEnchantment(pItem, PERM_ENCHANTMENT_SLOT, false);
-    pItem->SetEnchantment(PERM_ENCHANTMENT_SLOT, enchantid, 0, 0);
-    bot->ApplyEnchantment(pItem, PERM_ENCHANTMENT_SLOT, true);
+    CoaWorld::SetEnchant(bot, pItem, PERM_ENCHANTMENT_SLOT, enchantid, ObjectGuid::Empty, "bot");
 
     LOG_INFO("playerbots", "{}: items was enchanted successfully!", bot->GetName().c_str());
 }

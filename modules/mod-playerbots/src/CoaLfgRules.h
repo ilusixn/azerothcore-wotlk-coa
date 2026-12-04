@@ -39,4 +39,20 @@ inline bool CoaLfgProposalExpired(std::uint32_t waitedMs, std::uint32_t proposal
     return waitedMs > proposalMs;
 }
 
+// 3.2.1 (AiPlayerbot.CoaLfgRolePriority): a queued party of real players misses a tank (or a healer) no queued bot
+// covers. A free bot of that role queues at its next check (a few seconds) instead of waiting for its random roll (one
+// chance in 20 a check): the missing role comes first. tank, heal: the bot would queue as one.
+inline bool CoaLfgRoleWanted(bool tank, bool heal, bool needTank, bool needHeal)
+{
+    return (tank && needTank) || (heal && needHeal);
+}
+
+// 3.2.2 (Dungeon Clear, issue 62): the classes the addclass cache holds (the queue fill and .playerbots addclass read it):
+// every class below maxClasses (the core's MAX_CLASSES, the CoA classes up to 32 included), none 0 or 10 (unused).
+// The cache stopped at the druid while the AddClass accounts hold CoA classes only: it was empty.
+inline bool CoaAddclassCacheClass(std::uint8_t claz, std::uint8_t maxClasses)
+{
+    return claz != 0 && claz != 10 && claz < maxClasses;
+}
+
 #endif

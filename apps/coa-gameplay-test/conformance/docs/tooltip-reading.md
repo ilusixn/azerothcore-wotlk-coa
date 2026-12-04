@@ -18,11 +18,15 @@ token as written in the DBC, `value` the number before any player modifier.
 | `${...}` | `+ - * /`, parentheses and the variables below | as `$sN` |
 | `$<name>` | a `SpellDescriptionVariables` formula of the spell it is scoped to (below) | as `$sN` |
 | `$pplN`, `$<id>pplN` (inside `${...}` only) | `EffectRealPointsPerLevel[N-1] × max(0, caster level − BaseLevel)` | as `$mN` |
+| `$xN`, `$<id>xN` (inside `${...}` only, ADR 0726) | `EffectChainTarget[N-1]` | as `$sN`, with no `effect_index` |
+| `$cond(a, b, c)`, `$gt(a, b)` (inside `${...}`, ADR 0727) | `b` when `a` is not 0, else `c`; 1 when `a > b`, else 0 | as `$sN` |
 
-Inside `${...}`: `$mN`/`$MN` (signed), `$h $u $i`, `$d` in seconds, `$aN`, `$tN`/`$TN` the period in ms, each with
+Inside `${...}`: `$mN`/`$MN` (signed), `$h $u $i`, `$d` in seconds, `$aN`, `$xN`, `$tN`/`$TN` the period in ms, each with
 an optional spell id; `$pplN`/`$<id>pplN` (below); `$AP`, `$RAP`, `$PL`; `$SP` is the lowest spell power of schools
 1 to 6, `$sph $spfi $spn $spfr $sps $spa` one school each; `$STR $AGI $STA $INT $SPI` the effective stats 0 to 4;
 `$<name>` a variable defined earlier.
+One unmatched `)` as the last character before the closing `}` is dropped (ADR 0994): Shadow Rage 680275 states
+`${$m3+$AP*0.15)}` and the running client renders it as a number. Any other unbalanced parenthesis is unreadable.
 `$<name>` resolves against the `SpellDescriptionVariables` formula of the spell most recently named by a `$mN`/
 `$MN`/`$sN`/`$SN`/`$aN`/`$tN`/`$TN`/`$<id>...` token earlier in the *same* `${...}` expression, or the described
 spell when the expression has not named one yet (`Tooltip.variable`'s `context_spell_id`, cached per spell id in
@@ -35,6 +39,8 @@ itself) instead of being unreadable for lack of a variable on the described rank
 of the token, the described spell or another one, and `None` for a token without one (`$h`, `$d`, `$u`, `$i`). The
 client reads `$D $H $U $I $AN $SN` as their lowercase forms (`$S` as `$s`: `QuestTextParser.cpp:829-834`), and so does
 the reader.
+In an expression the reader takes `$ap` as `$AP`, as it already takes `$sp`, `$bh`, `$pl` and the lowercase school
+powers (Wraithblade 806823 `${$m2+0+$sp*0.625+$ap*0.18}`, ADR 1416, provisional).
 The period of effect N is `EffectAmplitude[N-1]`, or 5000 ms when `ProcFlags & 1` (`QuestTextParser.cpp:977-1001`
 for the text, `MathState.cpp:594-615` for expressions; the field is `m_effectAuraPeriod`, `SpellRec.h:78`). It is
 unreadable in the text form when `AttributesEx5 & 0x2000` and not `AttributesEx3 & 0x20000000`: the client hastes
@@ -91,7 +97,7 @@ Sacred Oath 712346 is then a tooltip without value.
 
 Everything else goes to `unreadable` verbatim and is never guessed: a `$?` conditional with an unhandled operator
 or a chained conditional (above), other `@...@` markup, other `|` escapes, other tokens (`$x`, `$l`, `$g`...),
-expression functions and variables such as `$BH` or lowercase `$ap`, durations that scale with level
+expression functions and variables such as `$BH`, durations that scale with level
 (`DurationPerLevel` not zero), points that scale with level when the skill rank cannot be read (see below), spread
 values (`EffectDieSides` not 1 for `$sN`), missing records, non-positive durations, a `$<name>` whose spell (the
 one it is scoped to, above) has no `SpellDescriptionVariables` formula of that name, and a stat or school missing

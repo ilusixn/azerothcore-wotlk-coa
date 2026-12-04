@@ -73,6 +73,7 @@ void AddSC_CoaEsteriaRacials()
     void AddSC_venthyr_racials();
     void AddSC_gilgoblin_racials();
     void AddSC_snagtooth_racials();
+    void AddSC_tsq_racials();
 
     new CoaRacialSync();
     AddSC_race_racials();
@@ -85,4 +86,5 @@ void AddSC_CoaEsteriaRacials()
     AddSC_venthyr_racials();
     AddSC_gilgoblin_racials();
     AddSC_snagtooth_racials();
+    AddSC_tsq_racials();
 }

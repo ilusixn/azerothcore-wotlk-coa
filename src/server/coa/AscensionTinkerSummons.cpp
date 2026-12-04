@@ -18,6 +18,7 @@
 #include "SpellMgr.h"
 #include "TemporarySummon.h"
 #include "Vehicle.h"
+#include "WorldPacket.h"
 #include <algorithm>
 namespace AscensionTinker
 {
@@ -188,6 +189,12 @@ void Summon(Player* player, Unit* target, uint32 spell, Position const* destinat
         if (TempSummon* device = player->SummonCreature(entry,position,TEMPSUMMON_TIMED_DESPAWN,duration,0,properties))
         {
             device->SetOwnerGUID(player->GetGUID());
+            device->SetCreatorGUID(player->GetGUID());
+            device->SetUInt32Value(UNIT_CREATED_BY_SPELL,spell);
+            WorldPacket log(SMSG_SPELLLOGEXECUTE,8 + 4 + 4 + 4 + 4 + 8);
+            log << player->GetPackGUID() << uint32(spell) << uint32(1) << uint32(SPELL_EFFECT_SUMMON) << uint32(1)
+                << device->GetPackGUID();
+            player->SendMessageToSet(&log,true);
             device->AI()->SetData(1,spell);
             if (target)
                 device->AI()->SetGUID(target->GetGUID(),1);
@@ -207,7 +214,7 @@ void Overcharge(Player* player, Creature* device)
     for (Unit* ally : Allies(player,device,entry == 50037 || entry == 500360 || entry == 500361 ? 15 : Radius(706829)))
     {
         if (entry == 50037)
-            Cast(player,ally,560710);
+            Cast(device,ally,560710);
         else if (entry == 500360)
             Mana(ally,CalculatePct(ally->GetMaxPower(POWER_MANA),Amount(560753)),player);
         else if (entry == 500361)
@@ -311,7 +318,7 @@ struct npc_ascension_tinker_device : ScriptedAI
         me->SetOwnerGUID(owner);
         player->m_Controlled.insert(me);
         me->SetFaction(player->GetFaction());
-        if (Turret(me->GetEntry()) || Explosive() || Beacon(me->GetEntry()))
+        if (Turret(me->GetEntry()) || Explosive() || Beacon(me->GetEntry()) || me->GetEntry() == 500711)
         {
             me->m_ControlledByPlayer = true;
             me->SetUnitFlag(UNIT_FLAG_PLAYER_CONTROLLED);
@@ -524,6 +531,13 @@ struct npc_ascension_tinker_device : ScriptedAI
                     else
                         Pursue(target);
                 }
+                if (entry == 50045)
+                    for (Unit* enemy : Nearby(me,2))
+                        if (player->IsValidAttackTarget(enemy))
+                        {
+                            Explode();
+                            break;
+                        }
                 events.ScheduleEvent(1,200ms);
             }
             if (event == 2)
@@ -613,7 +627,10 @@ struct npc_ascension_tinker_device : ScriptedAI
             (player != creator && !creator->IsInRaidWith(player)))
             return;
         if (me->GetVehicleKit())
+        {
+            player->PlayerTalkClass->SendCloseGossip();
             player->EnterVehicle(me);
+        }
         else if (me->GetEntry() == 506051 && used.insert(player->GetGUID()).second)
         {
             player->ModifyHealth(player->CountPctFromMaxHealth(Amount(570715)));

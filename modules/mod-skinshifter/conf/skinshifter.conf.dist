@@ -8,8 +8,9 @@
 ###################################################################################################
 
 #    Skinshifter.Enable
-#        Default: 1
-Skinshifter.Enable = 1
+#        Off by default: an unfinished prototype. 1 turns it on.
+#        Default: 0
+Skinshifter.Enable = 0
 
 #    Skinshifter.Lift.*  (Steal Form: stealing a skin and abilities; "Lift" is its old name)
 
@@ -183,7 +184,7 @@ Skinshifter.Spells.OwnIcons = 1
 #        Races that play the class as a Possessor: Possess and Release instead of Steal Form and Shed Skin,
 #        and the ghost or energy effects. Add the Alliance ghost race here when it arrives.
 #        Default: "90,109" (Banshee, Ethereal)
-Skinshifter.Class.PossessorRaces = "90,109,118"
+Skinshifter.Class.PossessorRaces = "90,109"
 
 #    Skinshifter.Advancement.Enable
 #        1 = the Skinshifter is in CoA's Character Advancement (N): a class tree with the four signatures and
@@ -232,7 +233,7 @@ Skinshifter.Class.Name = "Skinshifter"
 #        start position) is skipped. Must match SKINSHIFTER_RACES in client\tools\mkskinclient.py (the character creation
 #        screen). Each race gets the start position of its Rogue (or its first class).
 #        Default: "59,87,90,93,103,104,106,109"
-Skinshifter.Class.Races = "59,85,87,90,93,96,103,104,106,109,118"
+Skinshifter.Class.Races = "59,87,90,93,103,104,106,109"
 
 #    Skinshifter.Class.StatsFromClass
 #        The class whose level stats (health, mana, attributes) Skinshifters copy. 11 = Druid.

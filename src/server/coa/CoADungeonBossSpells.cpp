@@ -9,12 +9,15 @@
 #include "GridNotifiersImpl.h"
 #include <cmath>
 #include "MotionMaster.h"
+#include "MoveSplineInit.h"
+#include "ObjectAccessor.h"
+#include "WaypointMgr.h"
 #include "Opcodes.h"
-#include "WorldPacket.h"
 #include "ScriptMgr.h"
 #include "SpellAuraEffects.h"
 #include "SpellScript.h"
 #include "Log.h"
+#include "GameTime.h"
 #include "SpellAuras.h"
 #include "DBCStores.h"
 #include "DatabaseEnv.h"
@@ -22,60 +25,80 @@
 #include "Player.h"
 #include "UnitScript.h"
 #include <memory>
+#include <mutex>
+#include <unordered_map>
 #include <unordered_map>
 
 namespace
 {
+    constexpr uint32 TorrentPath = 4200001;
+    constexpr float TorrentDummySpeed = 7.0f;
+    constexpr uint32 TorrentLaps = 3;
+    constexpr uint32 SpellKrastinovGhoulishPotion = 92624;
+
     class spell_coa_torrent_spin : public AuraScript
     {
         PrepareAuraScript(spell_coa_torrent_spin);
 
         ReactStates _react = REACT_AGGRESSIVE;
-        float _start = 0.0f;
-        uint32 _ticks = 0;
+
+        static G3D::Vector3 Ground(Creature* dummy, WaypointNode const& node)
+        {
+            float const ground = dummy->GetMapHeight(node.X, node.Y, node.Z + 2.0f);
+            return { node.X, node.Y, ground > INVALID_HEIGHT ? ground : node.Z };
+        }
+
+        static void WalkPath(Creature* dummy)
+        {
+            WaypointPath const* path = sWaypointMgr->GetPath(TorrentPath);
+            if (!path || path->Nodes.size() < 2)
+                return;
+            std::vector<WaypointNode> const& nodes = path->Nodes;
+            size_t const first = urand(0, nodes.size() - 1);
+            G3D::Vector3 const start = Ground(dummy, nodes[first]);
+            dummy->NearTeleportTo(start.x, start.y, start.z, dummy->GetOrientation());
+            Movement::PointsArray points;
+            points.push_back(start);
+            for (size_t step = 1; step <= nodes.size() * TorrentLaps; ++step)
+            {
+                G3D::Vector3 const next = Ground(dummy, nodes[(first + step) % nodes.size()]);
+                if ((next - points.back()).length() >= 0.5f)
+                    points.push_back(next);
+            }
+            Movement::MoveSplineInit init(dummy);
+            init.MovebyPath(points);
+            init.SetVelocity(TorrentDummySpeed);
+            init.Launch();
+        }
+
+        Creature* Boss() const
+        {
+            Unit* caster = GetCaster();
+            return caster && caster != GetTarget() ? caster->ToCreature() : nullptr;
+        }
 
         void Start(AuraEffect const*, AuraEffectHandleModes)
         {
-            Creature* boss = GetTarget()->ToCreature();
-            if (!boss)
+            Creature* boss = Boss();
+            Creature* dummy = GetTarget()->ToCreature();
+            if (!boss || !dummy)
                 return;
             _react = boss->GetReactState();
-            _start = boss->GetOrientation();
-            _ticks = 0;
             boss->SetReactState(REACT_PASSIVE);
             boss->AttackStop();
-            boss->SetTarget();
             boss->SetUnitFlag(UNIT_FLAG_PACIFIED);
             boss->GetMotionMaster()->Clear();
             boss->StopMoving();
             boss->RemoveUnitMovementFlag(MOVEMENTFLAG_MASK_MOVING);
-            boss->SetGuidValue(UNIT_FIELD_CHANNEL_OBJECT, ObjectGuid::Empty);
-        }
-
-        static void SendFacing(Creature* boss)
-        {
-            WorldPacket data(MSG_MOVE_SET_FACING, 64);
-            data << boss->GetPackGUID();
-            boss->BuildMovementPacket(&data);
-            boss->SendMessageToSet(&data, false);
-        }
-
-        void Turn(AuraEffect const* effect)
-        {
-            Creature* boss = GetTarget()->ToCreature();
-            if (!boss || !GetMaxDuration())
-                return;
-            ++_ticks;
-            float turned = float(_ticks * effect->GetAmplitude()) / float(GetMaxDuration()) * float(2 * M_PI);
-            float angle = Position::NormalizeOrientation(_start - turned);
-            boss->RemoveUnitMovementFlag(MOVEMENTFLAG_MASK_MOVING);
-            boss->SetOrientation(angle);
-            SendFacing(boss);
+            WalkPath(dummy);
+            boss->SetFacingToObject(dummy);
         }
 
         void Stop(AuraEffect const*, AuraEffectHandleModes)
         {
-            Creature* boss = GetTarget()->ToCreature();
+            if (Creature* dummy = GetTarget()->ToCreature())
+                dummy->StopMoving();
+            Creature* boss = Boss();
             if (!boss || !boss->IsAlive())
                 return;
             boss->RemoveUnitFlag(UNIT_FLAG_PACIFIED);
@@ -89,10 +112,48 @@ namespace
         {
             AfterEffectApply += AuraEffectApplyFn(spell_coa_torrent_spin::Start, EFFECT_1,
                 SPELL_AURA_PERIODIC_TRIGGER_SPELL, AURA_EFFECT_HANDLE_REAL);
-            OnEffectPeriodic += AuraEffectPeriodicFn(spell_coa_torrent_spin::Turn, EFFECT_1,
-                SPELL_AURA_PERIODIC_TRIGGER_SPELL);
             AfterEffectRemove += AuraEffectRemoveFn(spell_coa_torrent_spin::Stop, EFFECT_1,
                 SPELL_AURA_PERIODIC_TRIGGER_SPELL, AURA_EFFECT_HANDLE_REAL);
+        }
+    };
+
+    class spell_coa_torrent_knockback : public SpellScript
+    {
+        PrepareSpellScript(spell_coa_torrent_knockback);
+
+        static constexpr float SpeedXY = 10.0f;
+        static constexpr float SpeedZ = 5.0f;
+        static constexpr Milliseconds Shield = 500ms;
+
+        static bool Shielded(ObjectGuid guid)
+        {
+            static std::mutex lock;
+            static std::unordered_map<ObjectGuid, Milliseconds> last;
+            Milliseconds const now = GameTime::GetGameTimeMS();
+            std::lock_guard<std::mutex> guard(lock);
+            auto [it, fresh] = last.try_emplace(guid, now);
+            if (!fresh && now - it->second < Shield)
+                return true;
+            it->second = now;
+            return false;
+        }
+
+        void Knock(SpellEffIndex effIndex)
+        {
+            PreventHitDefaultEffect(effIndex);
+            Unit* caster = GetCaster();
+            Unit* target = GetHitUnit();
+            if (!caster || !target || !target->IsPlayer() || target->HasUnitState(UNIT_STATE_ROOT)
+                || Shielded(target->GetGUID()))
+                return;
+            if (target->IsNonMeleeSpellCast(true))
+                target->InterruptNonMeleeSpells(true);
+            target->KnockbackFrom(caster->GetPositionX(), caster->GetPositionY(), SpeedXY, SpeedZ);
+        }
+
+        void Register() override
+        {
+            OnEffectHitTarget += SpellEffectFn(spell_coa_torrent_knockback::Knock, EFFECT_1, SPELL_EFFECT_KNOCK_BACK);
         }
     };
 
@@ -430,6 +491,13 @@ public:
             return;
         if (!_loaded)
             Load();
+        if (info->Id == SpellKrastinovGhoulishPotion)
+            info->Effects[EFFECT_1].DieSides = 0;
+        if (auto const radius = _radius.find(info->Id); radius != _radius.end())
+            if (SpellRadiusEntry const* entry = sSpellRadiusStore.LookupEntry(radius->second))
+                for (SpellEffectInfo& effect : info->Effects)
+                    if (effect.RadiusEntry)
+                        effect.RadiusEntry = entry;
         auto const itr = _reach.find(info->Id);
         if (itr == _reach.end())
             return;
@@ -459,10 +527,68 @@ private:
             } while (result->NextRow());
         }
         LOG_INFO("server.loading", ">> Loaded {} CoA dungeon spell reach corrections", _reach.size());
+        if (QueryResult result = WorldDatabase.Query("SELECT spell_id, radius_index FROM coa_dungeon_spell_radius"))
+        {
+            do
+            {
+                Field* fields = result->Fetch();
+                _radius[fields[0].Get<uint32>()] = fields[1].Get<uint32>();
+            } while (result->NextRow());
+        }
+        LOG_INFO("server.loading", ">> Loaded {} CoA dungeon spell radius corrections", _radius.size());
     }
 
     bool _loaded = false;
     std::unordered_map<uint32, Reach> _reach;
+    std::unordered_map<uint32, uint32> _radius;
+};
+
+class spell_coa_krastinov_ghoulish_potion : public SpellScript
+{
+    PrepareSpellScript(spell_coa_krastinov_ghoulish_potion);
+
+    static bool HasOtherFighter(Unit* caster, WorldObject const* chosen)
+    {
+        for (ThreatReference const* ref : caster->GetThreatMgr().GetUnsortedThreatList())
+        {
+            Unit const* unit = ref->GetVictim();
+            if (!ref->IsOffline() && unit != chosen && unit->IsPlayer() && unit->IsAlive() && !unit->IsCharmed())
+                return true;
+        }
+        return false;
+    }
+
+    void FilterCharm(std::list<WorldObject*>& targets)
+    {
+        Unit* caster = GetCaster();
+        if (!caster)
+        {
+            targets.clear();
+            return;
+        }
+        Unit const* victim = caster->GetVictim();
+        targets.remove_if([victim](WorldObject* target)
+        {
+            Player const* player = target->ToPlayer();
+            return !player || player == victim || !player->IsAlive() || player->IsCharmed();
+        });
+        if (targets.empty())
+            return;
+        WorldObject* chosen = targets.front();
+        if (WorldLocation const* dest = GetExplTargetDest())
+            for (WorldObject* target : targets)
+                if (target->GetExactDist2d(dest) < chosen->GetExactDist2d(dest))
+                    chosen = target;
+        targets.clear();
+        if (HasOtherFighter(caster, chosen))
+            targets.push_back(chosen);
+    }
+
+    void Register() override
+    {
+        OnObjectAreaTargetSelect += SpellObjectAreaTargetSelectFn(spell_coa_krastinov_ghoulish_potion::FilterCharm,
+            EFFECT_1, TARGET_UNIT_DEST_AREA_ENEMY);
+    }
 };
 
 class spell_coa_summon_hearty_heart : public SpellScript
@@ -492,10 +618,39 @@ class spell_coa_summon_hearty_heart : public SpellScript
     }
 };
 
-class spell_coa_petrifying_gaze : public SpellScript
+class ConeCastPoseRelease : public BasicEvent
 {
-    PrepareSpellScript(spell_coa_petrifying_gaze);
+public:
+    explicit ConeCastPoseRelease(Creature* caster) : _caster(caster) { }
 
+    bool Execute(uint64, uint32) override
+    {
+        _caster->ClearUnitState(UNIT_STATE_ROTATING);
+        if (!_caster->IsAlive())
+            return true;
+
+        _caster->SetControlled(false, UNIT_STATE_ROOT);
+        if (Unit* victim = _caster->GetVictim())
+        {
+            _caster->SetGuidValue(UNIT_FIELD_TARGET, victim->GetGUID());
+            _caster->SetInFront(victim);
+        }
+        return true;
+    }
+
+private:
+    Creature* _caster;
+};
+
+class spell_coa_cone_locked_at_cast_start : public SpellScript
+{
+    PrepareSpellScript(spell_coa_cone_locked_at_cast_start);
+
+public:
+    explicit spell_coa_cone_locked_at_cast_start(uint32 holdAfterCastMs) : _holdAfterCastMs(holdAfterCastMs) { }
+
+private:
+    uint32 _holdAfterCastMs;
     float _facing = 0.0f;
     bool _locked = false;
 
@@ -506,6 +661,8 @@ class spell_coa_petrifying_gaze : public SpellScript
             {
                 _facing = caster->GetOrientation();
                 _locked = true;
+                if (Creature* creature = caster->ToCreature())
+                    creature->FocusTarget(GetSpell(), creature);
             }
         return SPELL_CAST_OK;
     }
@@ -516,7 +673,9 @@ class spell_coa_petrifying_gaze : public SpellScript
         if (!_locked || !caster)
             return;
 
-        float const halfAngle = float(M_PI) * 24.0f / 360.0f;
+        SpellCone const* cone = sSpellMgr->GetSpellCone(GetSpellInfo()->Id);
+        float const coneDegrees = cone ? static_cast<float>(cone->cone_degrees) : 24.0f;
+        float const halfAngle = float(M_PI) * coneDegrees / 360.0f;
         float const facing = _facing;
         targets.remove_if([caster, facing, halfAngle](WorldObject* target)
         {
@@ -527,20 +686,36 @@ class spell_coa_petrifying_gaze : public SpellScript
         });
     }
 
+    void HoldPose()
+    {
+        Creature* caster = GetCaster() ? GetCaster()->ToCreature() : nullptr;
+        if (!_holdAfterCastMs || !caster || !caster->IsAlive())
+            return;
+
+        caster->SetGuidValue(UNIT_FIELD_TARGET, ObjectGuid::Empty);
+        caster->AddUnitState(UNIT_STATE_ROTATING);
+        caster->SetControlled(true, UNIT_STATE_ROOT);
+        caster->m_Events.AddEventAtOffset(new ConeCastPoseRelease(caster), Milliseconds(_holdAfterCastMs));
+    }
+
     void Register() override
     {
-        OnCheckCast += SpellCheckCastFn(spell_coa_petrifying_gaze::LockFacing);
-        OnObjectAreaTargetSelect += SpellObjectAreaTargetSelectFn(spell_coa_petrifying_gaze::FilterCone, EFFECT_0,
-            TARGET_UNIT_CONE_ENEMY_24);
+        OnCheckCast += SpellCheckCastFn(spell_coa_cone_locked_at_cast_start::LockFacing);
+        OnObjectAreaTargetSelect += SpellObjectAreaTargetSelectFn(spell_coa_cone_locked_at_cast_start::FilterCone,
+            EFFECT_ALL, TARGET_UNIT_CONE_ENEMY_24);
+        AfterCast += SpellCastFn(spell_coa_cone_locked_at_cast_start::HoldPose);
     }
 };
 
 void AddSC_CoADungeonBossSpells()
 {
-    RegisterSpellScript(spell_coa_petrifying_gaze);
+    RegisterSpellScriptWithArgs(spell_coa_cone_locked_at_cast_start, "spell_coa_petrifying_gaze", 1200u);
+    RegisterSpellScriptWithArgs(spell_coa_cone_locked_at_cast_start, "spell_coa_elydna_wind", 1200u);
     RegisterSpellScript(spell_coa_summon_hearty_heart);
+    RegisterSpellScript(spell_coa_krastinov_ghoulish_potion);
     RegisterSpellScript(spell_coa_massive_fire_nova);
     RegisterSpellScript(spell_coa_torrent_spin);
+    RegisterSpellScript(spell_coa_torrent_knockback);
     RegisterSpellScript(spell_coa_bouncing_saw_blade);
     RegisterSpellScript(spell_coa_skum_overrun);
     RegisterSpellScript(spell_coa_divine_retribution);

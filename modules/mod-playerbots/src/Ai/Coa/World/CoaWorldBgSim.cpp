@@ -22,6 +22,8 @@
  */
 
 #include "CoaWorldBgSim.h"
+#include "CoaWorldItemOrigin.h"
+#include "CoaQuietAchievements.h"
 
 #include "CoaWorldBgSimRules.h"
 #include "CoaWorldBots.h"
@@ -260,7 +262,7 @@ private:
                 HoldBot(bot->GetGUID().GetCounter(), match.until);
                 sRandomPlayerbotMgr.LogoutPlayerBot(bot->GetGUID());
             }
-        LOG_INFO("module", "CoA World: simulated {} ({}-{}), {} v {} bots, {} minutes", bg.name, bracket.minLevel,
+        LOG_INFO("playerbots.coa", "CoA World: simulated {} ({}-{}), {} v {} bots, {} minutes", bg.name, bracket.minLevel,
                  bracket.maxLevel, sides[0].size(), sides[1].size(), minutes);
         _matches.push_back(std::move(match));
     }
@@ -344,7 +346,10 @@ private:
             Player* bot = ObjectAccessor::FindPlayer(guid);
             if (!bot || !bot->IsInWorld() || bot->IsBeingTeleported())
                 continue;
-            bot->ModifyHonorPoints(int32(itr->second));
+            {
+                CoaQuietAchievements::Scope quiet(bot);  // 3.2: a simulated credit is never announced
+                bot->ModifyHonorPoints(int32(itr->second));
+            }
             match.honor.erase(itr);
             _cooldown[guid.GetCounter()] = now + settings.botCooldownMinutes * MINUTE;
             if (settings.shop)
@@ -379,10 +384,18 @@ private:
         if (_offersRead)
             return _offers;
         _offersRead = true;
+        // The spawn's entry column: `id` since the core's update 2026_06_16_00 (ours and the official one), `id1`
+        // before. The query named `id1` only, and the error 1054 stopped the server at the first shop (3.1.7).
+        char const* const entryColumn =
+            WorldDatabase.Query("SELECT 1 FROM information_schema.columns WHERE table_schema = DATABASE() AND "
+                                "table_name = 'creature' AND column_name = 'id'")
+                ? "id"
+                : "id1";
         if (QueryResult result = WorldDatabase.Query(
                 "SELECT DISTINCT v.`item`, v.`ExtendedCost`, t.`faction` FROM `npc_vendor` v "
                 "JOIN `creature_template` t ON t.`entry` = v.`entry` "
-                "WHERE v.`item` > 0 AND v.`ExtendedCost` > 0 AND EXISTS (SELECT 1 FROM `creature` c WHERE c.`id1` = v.`entry`)"))
+                "WHERE v.`item` > 0 AND v.`ExtendedCost` > 0 AND EXISTS (SELECT 1 FROM `creature` c WHERE c.`{}` = v.`entry`)",
+                entryColumn))
         {
             do
             {
@@ -398,7 +411,7 @@ private:
                 _offers.push_back({ f[0].Get<uint32>(), cost->reqhonorpoints, f[2].Get<uint32>() });
             } while (result->NextRow());
         }
-        LOG_INFO("module", "CoA World: {} PvP pieces sold for honor by vendors in the world", _offers.size());
+        LOG_INFO("playerbots.coa", "CoA World: {} PvP pieces sold for honor by vendors in the world", _offers.size());
         return _offers;
     }
 
@@ -446,8 +459,8 @@ private:
             return;
         bot->ModifyHonorPoints(-int32(best->honor));
         ++Day(time(nullptr)).purchases;
-        bot->StoreNewItem(dest, best->item, true);
-        LOG_INFO("module", "CoA World: {} bought item {} for {} honor", bot->GetName(), best->item, best->honor);
+        CoaWorld::NoteItemOrigin(bot->StoreNewItem(dest, best->item, true), "vendor", 0);  // an honor purchase
+        LOG_DEBUG("playerbots.coa", "CoA World: {} bought item {} for {} honor", bot->GetName(), best->item, best->honor);
         LogEvent("pvp", bot->GetName(), Acore::StringFormat("bought {} for {} honor",
                                                              sObjectMgr->GetItemTemplate(best->item)->Name1, best->honor));
     }

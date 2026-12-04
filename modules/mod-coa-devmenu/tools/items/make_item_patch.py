@@ -36,6 +36,7 @@ ap.add_argument('--user', default='acore'); ap.add_argument('--password', defaul
 ap.add_argument('--database', default='acore_world')
 ap.add_argument('--rows', help='read the items from this tab-separated file instead of MySQL (entry class subclass sound material display invtype sheath); the Dev Menu button uses it')
 ap.add_argument('--wait', type=int, default=0, help='if the game has the patch open, wait up to this many seconds for it to close')
+ap.add_argument('--server-dbc', help='the server\'s dbc folder: with --data auto and no game client on this machine, its Item.dbc is used and the patch is written to --near/client_patch for you to hand out')
 args = ap.parse_args()
 
 MYSQL = [args.mysql] + (['--defaults-file=' + args.defaults_file] if args.defaults_file else
@@ -81,9 +82,9 @@ def find_data(near):
                            capture_output=True, text=True)
         exes = [l.strip() for l in r.stdout.splitlines() if l.strip().lower().endswith('.exe')]
     for exe in exes:
-        d = os.path.join(os.path.dirname(exe), 'Data')
-        if is_data(d):
-            return d, 'running game'
+        for d in (os.path.join(os.path.dirname(exe), 'Data'), os.path.join(os.path.dirname(os.path.dirname(exe)), 'Data')):
+            if is_data(d):
+                return d, 'running game'
     if os.name == 'nt':
         import winreg
         for hive, key in ((winreg.HKEY_LOCAL_MACHINE, r'SOFTWARE\WOW6432Node\Blizzard Entertainment\World of Warcraft'),
@@ -108,37 +109,57 @@ def find_data(near):
                 found.append(os.path.join(base, d))
     if found:   # several clients: the one played last
         return max(found, key=lambda d: max(os.path.getmtime(os.path.join(d, n)) for n in os.listdir(d))), 'folders near the server'
-    sys.exit('No game client found: start the game, or set DevMenu.Items.ClientData (or --data) to its Data folder.')
+    return None, None
 
 
+def mpqs(d):   # case-insensitive, also on Linux (Wine clients)
+    return [os.path.join(d, n) for n in os.listdir(d) if n.lower().endswith('.mpq') and os.path.isfile(os.path.join(d, n))]
+
+
+name = 'DBFilesClient' + BS + 'Item.dbc'
+MARK = 'devmenu-item-patch.txt'   # inside our patch, so a later run knows it (and never reads it as the source)
+remote = False   # no client here: build from the server's Item.dbc and hand the file out
 if args.data == 'auto':
     args.data, how = find_data(args.near)
-    print('Client found (%s): %s' % (how, args.data))
-
-MARK = 'devmenu-item-patch.txt'   # inside our patch, so a later run knows it (and never reads it as the source)
-arcs, own = [], None
-for p in sorted(glob.glob(os.path.join(args.data, '*.MPQ')) + glob.glob(os.path.join(args.data, '*', '*.MPQ')), key=load_order):
-    if os.path.basename(p).lower() in (args.patch_name.lower(), 'patch-zzzzzzi.mpq'):
-        own = own or p
-        continue   # our own output from a previous run
-    try:
-        m = mpq.MPQ(p)
-    except OSError as e:
-        sys.exit('Cannot read %s (%s): a stale Item.dbc would be used, stopping.' % (p, e))
-    except Exception:
-        print('skipped (not an MPQ archive): ' + p)
-        continue
-    if m.has(MARK):
-        own = p
+    if args.data:
+        print('Client found (%s): %s' % (how, args.data))
+    elif args.server_dbc and os.path.isfile(os.path.join(args.server_dbc, 'Item.dbc')):
+        remote = True
+        print('No game client on this machine: using the server\'s ' + os.path.join(args.server_dbc, 'Item.dbc'))
     else:
-        arcs.append((p, m))
-name = 'DBFilesClient' + BS + 'Item.dbc'
+        sys.exit('No game client found: start the game, or set DevMenu.Items.ClientData (or --data) to its Data folder.')
+elif not is_data(args.data):
+    sys.exit('Not a game Data folder (no common.MPQ / patch.MPQ): ' + args.data)
+
+arcs, own, skipped = [], None, []
+if not remote:
+    files = mpqs(args.data) + [p for s in os.listdir(args.data) if os.path.isdir(os.path.join(args.data, s)) for p in mpqs(os.path.join(args.data, s))]
+    for p in sorted(files, key=load_order):
+        if os.path.basename(p).lower() in (args.patch_name.lower(), 'patch-zzzzzzi.mpq'):
+            own = own or p
+            continue   # our own output from a previous run
+        try:
+            m = mpq.MPQ(p)
+        except OSError as e:
+            sys.exit('Cannot read %s (%s): a stale Item.dbc would be used, stopping.' % (p, e))
+        except Exception:
+            print('skipped (not an MPQ archive): ' + p)
+            skipped.append(p)
+            continue
+        if m.has(MARK):
+            own = p
+            m.f.close()   # Windows: an open handle would block replacing or removing it later
+        else:
+            arcs.append((p, m))
 src = src_path = None
 for p, m in arcs:
     if m.has(name):
         src, src_path = m, p
-if not src:
+if not src and not remote:
     sys.exit('No Item.dbc in the archives of ' + args.data)
+for p in skipped:
+    if load_order(p) > load_order(src_path):
+        print('Warning: %s loads after %s but could not be read; if it has its own Item.dbc, this patch may undo it.' % (p, os.path.basename(src_path)))
 
 
 def auto_name():
@@ -151,7 +172,7 @@ def auto_name():
         for cand in ('patch-ZZZZZZI.MPQ', 'patch-%sI.MPQ' % suffix.upper()):
             if load_order(os.path.join(args.data, cand)) > load_order(src_path):
                 return cand
-    taken = {os.path.basename(p).lower() for p in glob.glob(os.path.join(args.data, '*.MPQ'))} - {os.path.basename(own or '').lower()}
+    taken = {os.path.basename(p).lower() for p in mpqs(args.data)} - {os.path.basename(own or '').lower()}
     for c in 'ZYXWVUTSRQPONMLKJIHGFEDCBA':
         cand = 'patch-%s.MPQ' % c
         if cand.lower() not in taken and load_order(os.path.join(args.data, cand)) > load_order(src_path):
@@ -159,13 +180,20 @@ def auto_name():
     sys.exit('No free patch-A..Z name loads after %s: pass --patch-name.' % os.path.basename(src_path))
 
 
-if args.patch_name == 'auto':
-    args.patch_name = auto_name()
-if load_order(os.path.join(args.data, args.patch_name)) < load_order(src_path):
-    sys.exit('%s loads before %s, which has its own Item.dbc, so the game would ignore it. '
-             'Pick a later name with --patch-name (stock 3.3.5 clients only load one-letter names like patch-Z.MPQ).'
-             % (args.patch_name, os.path.basename(src_path)))
-data = src.read(name)
+if remote:   # shortcut: patch-Z is a guess for clients we cannot see; DevMenu.Items.PatchName overrides it
+    if args.patch_name == 'auto':
+        args.patch_name = 'patch-Z.MPQ'
+    args.out = args.out or os.path.join(os.path.abspath(args.near), 'client_patch')
+    os.makedirs(args.out, exist_ok=True)
+    data = io.open(os.path.join(args.server_dbc, 'Item.dbc'), 'rb').read()
+else:
+    if args.patch_name == 'auto':
+        args.patch_name = auto_name()
+    if load_order(os.path.join(args.data, args.patch_name)) < load_order(src_path):
+        sys.exit('%s loads before %s, which has its own Item.dbc, so the game would ignore it. '
+                 'Pick a later name with --patch-name (stock 3.3.5 clients only load one-letter names like patch-Z.MPQ).'
+                 % (args.patch_name, os.path.basename(src_path)))
+    data = src.read(name)
 
 # Item.dbc (3.3.5): ID, Class, SubClass, SoundOverrideSubclass, Material, DisplayInfoID, InventoryType, SheathType
 magic, n, fc, rs, ss = struct.unpack('<4s4I', data[:20])
@@ -201,7 +229,13 @@ body = b''.join(struct.pack('<8i', *rows[k]) for k in sorted(rows))
 out_dbc = struct.pack('<4s4I', b'WDBC', len(rows), 8, 32, len(strings)) + body + strings
 out = os.path.join(args.out or args.data, args.patch_name)
 tmp = out + '.new'
-mpq.write(tmp, {name: out_dbc, MARK: b'Made by the Dev Menu item patch tool (tools/items/make_item_patch.py).\r\n'})
+try:
+    mpq.write(tmp, {name: out_dbc, MARK: b'Made by the Dev Menu item patch tool (tools/items/make_item_patch.py).\r\n'})
+except PermissionError:   # e.g. a game in Program Files and a server that is not run as administrator
+    alt = os.path.join(os.path.abspath(args.near), 'client_patch')
+    os.makedirs(alt, exist_ok=True)
+    mpq.write(os.path.join(alt, args.patch_name), {name: out_dbc, MARK: b'Made by the Dev Menu item patch tool (tools/items/make_item_patch.py).\r\n'})
+    sys.exit('No right to write in %s: copy %s there by hand, then restart the game.' % (os.path.dirname(out), os.path.join(alt, args.patch_name)))
 assert mpq.MPQ(tmp).read(name) == out_dbc, 'archive check failed'
 end = time.time() + args.wait
 while True:   # a running game keeps the old patch open
@@ -219,4 +253,7 @@ if own and not args.out and os.path.abspath(own).lower() != os.path.abspath(out)
     except OSError as e:
         print('Could not remove the old patch %s (%s): delete it by hand.' % (own, e))
 print('Wrote ' + out + ' (give players the same file for their Data folder).')
-print('Client item patch ready: %d items added, %d updated. Restart the game.' % (added, changed))   # last line: shown in game
+if remote:   # last line: shown in game
+    print('Client item patch made: %d items added, %d updated. Put %s in each game\'s Data folder, then restart the game.' % (added, changed, out))
+else:
+    print('Client item patch ready: %d items added, %d updated. Restart the game.' % (added, changed))

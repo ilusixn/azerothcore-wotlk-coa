@@ -24,7 +24,10 @@
  * test runs). World thread only. Config: AiPlayerbot.CoaWorld.DungeonSim.*, off by default.
  */
 
+#include "CoaQuietAchievements.h"
 #include "CoaWorldBots.h"
+#include "CoaWorldDungeonSimRules.h"
+#include "CoaWorldItemOrigin.h"
 #include "CoaWorldState.h"
 #include "CoaWorldStateRules.h"
 
@@ -34,11 +37,13 @@
 #include "DBCStores.h"
 #include "Formulas.h"
 #include "Item.h"
+#include "ItemUsageValue.h"
 #include "LFGMgr.h"
 #include "Log.h"
 #include "LootMgr.h"
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
+#include "PlayerbotAIConfig.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
@@ -96,7 +101,7 @@ namespace
     struct Settings
     {
         bool enabled = false;
-        uint32 groupsPerFaction = 2;
+        uint32 groupsPerFaction = 0;  // 0: one a side for every 250 bots online
         uint32 factionIntervalSeconds = 600;
         uint32 botCooldownMinutes = 120;
         uint32 gatherMinutes = 6;
@@ -127,6 +132,12 @@ namespace
         std::vector<std::pair<uint32, uint32>> items;  // item, count
         bool given = false;
     };
+
+    // Runs a side may have going at once: the configured count, or with 0 one for every 250 bots online.
+    uint32 GroupsWanted()
+    {
+        return CoaWorldDungeonSimRules::GroupsPerFaction(settings.groupsPerFaction, CoaWorld::OnlineRandomBots());
+    }
 
     struct Run
     {
@@ -209,7 +220,7 @@ namespace
                 return;
 
             for (TeamId team : { TEAM_ALLIANCE, TEAM_HORDE })
-                if (RunsOf(team) < settings.groupsPerFaction && now >= _nextStart[team])
+                if (RunsOf(team) < GroupsWanted() && now >= _nextStart[team])
                     if (TryStart(team, nullptr, now))
                         _nextStart[team] = now + settings.factionIntervalSeconds;
         }
@@ -337,7 +348,7 @@ namespace
                 if (settings.announce)
                     Announce(run, group.front());
 
-                LOG_INFO("module", "CoA World: simulated {} run for {} ({} bots gathering)", dungeon->name,
+                LOG_INFO("playerbots.coa", "CoA World: simulated {} run for {} ({} bots gathering)", dungeon->name,
                     team == TEAM_ALLIANCE ? "the Alliance" : "the Horde", run.members.size());
                 _runs.push_back(std::move(run));
                 return true;
@@ -515,7 +526,7 @@ namespace
             run.until = now + minutes * MINUTE;
             run.enteredAt = now;
             run.insideUntil = run.until;
-            LOG_INFO("module", "CoA World: {} bots entered {} for {} minutes", inside.size(), run.dungeon->name, minutes);
+            LOG_DEBUG("playerbots.coa", "CoA World: {} bots entered {} for {} minutes", inside.size(), run.dungeon->name, minutes);
         }
 
         // Back at the door: the experience, money and loot of the run, rolled once from the bosses'
@@ -597,9 +608,32 @@ namespace
                 reward.xp = perKill * kills * 5 / share * settings.xpPct / 100;
             }
 
-            // Each piece to one member, as the rolls would have done.
+            // Each piece to one member, as the rolls would have done: a member it is an upgrade for when there is one
+            // (3.1.8, the user's go of 20/11: it was always a member at random), else any member.
             for (auto const& item : items)
-                run.rewards[run.members[urand(0, run.members.size() - 1)]].items.push_back(item);
+            {
+                std::vector<ObjectGuid> wanting;
+                for (ObjectGuid const& guid : run.members)
+                    if (Player* member = ObjectAccessor::FindPlayer(guid))
+                        if (PlayerbotAI* memberAI = GET_PLAYERBOT_AI(member))
+                        {
+                            ItemUsage const usage = memberAI->GetAiObjectContext()
+                                                        ->GetValue<ItemUsage>("item usage", std::to_string(item.first))
+                                                        ->Get();
+                            if (usage == ITEM_USAGE_EQUIP || usage == ITEM_USAGE_REPLACE)
+                                wanting.push_back(guid);
+                        }
+                ObjectGuid const winner = !wanting.empty() ? wanting[urand(0, wanting.size() - 1)]
+                                                           : run.members[urand(0, run.members.size() - 1)];
+                run.rewards[winner].items.push_back(item);
+                if (sPlayerbotAIConfig.coaSelfFoundRollLog)
+                {
+                    Player* member = ObjectAccessor::FindPlayer(winner);
+                    LOG_INFO("playerbots.loot", "dungeon sim: item {} to {} ({}, {} member(s) wanted it)", item.first,
+                             member ? member->GetName() : std::to_string(winner.GetCounter()),
+                             wanting.empty() ? "at random" : "an upgrade", wanting.size());
+                }
+            }
         }
 
         // For monde.json: today's totals and the last runs, counted when the loot is rolled.
@@ -615,7 +649,7 @@ namespace
                 items += uint32(reward.items.size());
             _today.items += items;
             _last.push_front({ run.dungeon, uint32(run.members.size()), uint32(run.insideUntil - run.enteredAt),
-                               uint32(run.killed.size()), now });
+                               uint32(run.killed.size()), run.level, now });
             if (_last.size() > 8)
                 _last.pop_back();
         }
@@ -644,7 +678,8 @@ namespace
             std::string last = "[";
             for (Done const& d : _last)
                 last += std::string(last.size() > 1 ? "," : "") + "{\"dungeon\":" + std::to_string(d.dungeon->mapId) +
-                        ",\"dungeonName\":" + Quote(d.dungeon->name) + ",\"bots\":" + std::to_string(d.bots) +
+                        ",\"dungeonName\":" + Quote(d.dungeon->name) + ",\"level\":" + std::to_string(d.level) +
+                        ",\"bots\":" + std::to_string(d.bots) +
                         ",\"durationS\":" + std::to_string(d.durationS) + ",\"bossesKilled\":" + std::to_string(d.bosses) +
                         ",\"at\":" + std::to_string(int64(d.at)) + "}";
             return "{\"running\":" + running + "],\"today\":{\"since\":" + std::to_string(_today.since) +
@@ -662,6 +697,7 @@ namespace
         {
             DungeonDef const* dungeon;
             uint32 bots, durationS, bosses;
+            uint32 level;  // the group's mean level
             time_t at;
         };
         Today _today;
@@ -674,6 +710,7 @@ namespace
                 return;
             Reward& reward = itr->second;
             reward.given = true;
+            CoaQuietAchievements::Scope quiet(bot);  // 3.2: a simulated run's level-ups and loot are never announced
 
             if (reward.xp && bot->GetLevel() < sWorld->getIntConfig(CONFIG_MAX_PLAYER_LEVEL))
                 bot->GiveXP(reward.xp, nullptr);
@@ -683,7 +720,7 @@ namespace
             {
                 ItemPosCountVec dest;
                 if (bot->CanStoreNewItem(NULL_BAG, NULL_SLOT, dest, itemId, count) == EQUIP_ERR_OK)
-                    bot->StoreNewItem(dest, itemId, true);
+                    CoaWorld::NoteItemOrigin(bot->StoreNewItem(dest, itemId, true), "dungeonsim", run.dungeon->mapId);
             }
         }
 
@@ -742,7 +779,8 @@ namespace
     {
         auto key = [](char const* name) { return std::string(PREFIX) + name; };
         settings.enabled = sConfigMgr->GetOption<bool>(key("Enable"), true, false);
-        settings.groupsPerFaction = std::min<uint32>(10, sConfigMgr->GetOption<uint32>(key("GroupsPerFaction"), 2, false));
+        // 3.2.3: 0 (the default) = one group a side for every 250 bots online (500 = 2, 1 000 = 4, 2 000 = 8).
+        settings.groupsPerFaction = std::min<uint32>(10, sConfigMgr->GetOption<uint32>(key("GroupsPerFaction"), 0, false));
         settings.factionIntervalSeconds = sConfigMgr->GetOption<uint32>(key("FactionIntervalSeconds"), 600, false);
         settings.botCooldownMinutes = sConfigMgr->GetOption<uint32>(key("BotCooldownMinutes"), 120, false);
         settings.gatherMinutes = std::clamp<uint32>(sConfigMgr->GetOption<uint32>(key("GatherMinutes"), 6, false), 1, 30);

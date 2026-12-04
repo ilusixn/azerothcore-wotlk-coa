@@ -83,6 +83,10 @@ namespace
     /// config is read where it changes (startup and `.reload config`) and cached here; a key that is
     /// missing keeps the documented default, which is what the options would have answered anyway.
     std::atomic<bool> g_scalingAvailable{false};
+    // DestinyWeaver.Scaling.LfgOnly (CoA Bots 2.9.5): off by default and when the key is missing, the scaled dungeons
+    // scale for every group inside them, bots and alts included, as before #11365; on, only for a Dungeon Finder
+    // group in the dungeon it was assigned (#11365, the official behaviour).
+    std::atomic<bool> g_lfgOnly{false};
 
     bool ScalingAvailable()
     {
@@ -257,6 +261,9 @@ namespace
     {
         if (!player || !ScaledDungeon(map))
             return false;
+        // DestinyWeaver.Scaling.LfgOnly off: every group inside a scaled dungeon plays it at its own level.
+        if (!g_lfgOnly.load(std::memory_order_relaxed))
+            return true;
 
         Group const* group = const_cast<Player*>(player)->GetGroup();
         return group && group->isLFGGroup() &&
@@ -327,6 +334,12 @@ namespace
     Player* OwningPlayer(Unit* unit)
     {
         return unit ? unit->GetCharmerOrOwnerPlayerOrPlayerItself() : nullptr;
+    }
+
+    bool IsTrainingDummy(Creature const* creature)
+    {
+        static uint32 const script = sObjectMgr->GetScriptId("npc_advanced_training_dummy");
+        return script && creature->GetScriptId() == script;
     }
 
     /// Whether a creature may be given a view at all, whoever is looking at it.
@@ -483,7 +496,8 @@ namespace
             // The viewer's own rule, not the realm's: a level that is told to one client is bounded by
             // nothing, because there is nobody else for a high view to be wrong for.
             uint8 const offset = LocalLevelScaling::CreatureOffset.load(std::memory_order_relaxed);
-            level = LocalLevelScaling::ScaleCreatureLevelForViewer(own, viewer->GetLevel(), offset);
+            level = IsTrainingDummy(creature) ? std::max(own, viewer->GetLevel()) :
+                LocalLevelScaling::ScaleCreatureLevelForViewer(own, viewer->GetLevel(), offset);
         }
 
         if (level == own && !personalInstance)
@@ -1075,6 +1089,7 @@ public:
         double const total = double(damage) * view.DamageDealtToPool + remainder->Value;
         uint32 const whole = uint32(total);
         remainder->Value = total - whole;
+        LocalLevelScaling::NotePoolConversion(attacker, victim, damage, whole);
         return whole;
     }
 
@@ -1287,6 +1302,7 @@ public:
         bool const available = sConfigMgr->GetOption<bool>("DestinyWeaver.Enable", true) &&
                                sConfigMgr->GetOption<bool>("DestinyWeaver.LevelScaling", true);
         g_scalingAvailable.store(available, std::memory_order_relaxed);
+        g_lfgOnly.store(sConfigMgr->GetOption<bool>("DestinyWeaver.Scaling.LfgOnly", false), std::memory_order_relaxed);
         LocalLevelScaling::QuestScalingOwner.store(
             available ? &DestinyWeaver::ResolveQuestScaling : nullptr, std::memory_order_relaxed);
         LocalLevelScaling::CreatureViewArmorOwner.store(available ? &ViewArmorFor : nullptr,

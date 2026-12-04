@@ -77,8 +77,7 @@ POSSESSOR_ICON = ("Interface\\Icons\\Skinshifter_PossessorClass"
                   else STAND_IN_ICONS["Skinshifter_PossessorClass"])
 # Possessor: the Skinshifter's name on ghost-like races. Flavour only, the class is the same. Must match
 # Skinshifter.Class.PossessorRaces on the server; listed by the race's file name and by its English name.
-POSSESSOR_RACES = ("BANSHEE", "BANSHEEHORDE", "ETHEREAL", "ETHEREALALLIANCE", "Banshee", "Ethereal",
-                    "ELUNEALLIANCE", "EluneAlliance", "Elune's Chosen")
+POSSESSOR_RACES = ("BANSHEE", "BANSHEEHORDE", "ETHEREAL", "ETHEREALALLIANCE", "Banshee", "Ethereal")
 SOURCES = {
     "Interface\\SharedXML\\Enum.lua": None,
     "Interface\\SharedXML\\SharedConstants.lua": None,
@@ -158,7 +157,7 @@ for table, _, _ in GAME_TABLES:
 # of them that is in ChrRaces.dbc (the character creation screen offers the class only to them). Skinshifters:
 # Void Elf, Grummle, Fungarian (Alliance), Slime Giant, Faceless One, Mantid (Horde); Possessors: Banshee (Horde),
 # Ethereal (Alliance). None: every race, as CoA's own classes.
-SKINSHIFTER_RACES = (59, 103, 93, 104, 87, 106, 90, 109, 118)
+SKINSHIFTER_RACES = (59, 103, 93, 104, 87, 106, 90, 109)
 
 
 def pull(data_folder, own_name):

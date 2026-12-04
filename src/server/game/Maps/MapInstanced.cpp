@@ -131,8 +131,7 @@ Map* MapInstanced::CreateInstanceForPlayer(const uint32 mapId, Player* player)
                 existing->IsScriptedPrivateInstance() &&
                 existing->GetScriptedPrivateOwner() ==
                     player->GetScriptedPrivateOwner() &&
-                existing->IsScriptedPrivateMember(
-                    player->GetGUID())
+                existing->CanEnterScriptedPrivate(player)
                 ? existing
                 : nullptr;
         }
@@ -309,7 +308,14 @@ bool MapInstanced::DestroyInstance(InstancedMaps::iterator& itr)
 
     sScriptMgr->OnDestroyInstance(this, itr->second);
 
-    itr->second->UnloadAll();
+    if (!itr->second->HavePlayers())
+        itr->second->UnloadAll();
+
+    if (itr->second->HavePlayers())
+    {
+        ++itr;
+        return false;
+    }
 
     // UnloadAll() bails out (logs, does not tear down grids/transports) instead of unloading if
     // a player linked to this exact instance between the HavePlayers() check above and now (see

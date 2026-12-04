@@ -215,7 +215,15 @@ foreach(SOURCE_MODULE ${MODULES_MODULE_LIST})
     if(${MODULE_MODULE_VARIABLE} STREQUAL "static")
 
       # Add the module content to the whole static module
-      CollectSourceFiles(${MODULE_SOURCE_PATH} PRIVATE_SOURCES_MODULES)
+      # CoA: mod-ale and mod-playerbots go to their own static libraries; with them, modules.lib reached
+      # the 4 GB COFF limit (LNK1248)
+      if (SOURCE_MODULE MATCHES "mod-ale")
+        CollectSourceFiles(${MODULE_SOURCE_PATH} PRIVATE_SOURCES_MODULE_ALE)
+      elseif (SOURCE_MODULE STREQUAL "mod-playerbots")
+        CollectSourceFiles(${MODULE_SOURCE_PATH} PRIVATE_SOURCES_MODULE_PLAYERBOTS)
+      else()
+        CollectSourceFiles(${MODULE_SOURCE_PATH} PRIVATE_SOURCES_MODULES)
+      endif()
       CollectIncludeDirectories(${MODULE_SOURCE_PATH} PUBLIC_INCLUDES)
 
       # Skip deprecated api loaders
@@ -293,8 +301,8 @@ ConfigureScriptLoader("static" SCRIPT_MODULE_PRIVATE_SCRIPTLOADER OFF ${STATIC_S
 list(REMOVE_DUPLICATES SCRIPT_MODULE_PRIVATE_SCRIPTLOADER)
 
 if (MOD_ALE_FOUND)
-  list(REMOVE_ITEM PRIVATE_SOURCES_MODULES ${MOD_ALE_PATH}/lualib/lua.c)
-  list(REMOVE_ITEM PRIVATE_SOURCES_MODULES ${MOD_ALE_PATH}/lualib/luac.c)
+  list(REMOVE_ITEM PRIVATE_SOURCES_MODULE_ALE ${MOD_ALE_PATH}/lualib/lua.c)
+  list(REMOVE_ITEM PRIVATE_SOURCES_MODULE_ALE ${MOD_ALE_PATH}/lualib/luac.c)
 endif()
 
 if(MSVC)
@@ -361,6 +369,49 @@ target_include_directories(modules
   PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}
     ${PUBLIC_INCLUDES})
+
+if (MOD_ALE_FOUND)
+  add_library(modules-ale STATIC ${PRIVATE_SOURCES_MODULE_ALE})
+  target_link_libraries(modules-ale
+    PRIVATE
+      acore-core-interface
+      mysql
+    PUBLIC
+      game-interface
+      coa
+      lualib)
+  target_include_directories(modules-ale
+    PUBLIC
+      ${CMAKE_CURRENT_SOURCE_DIR}
+      ${PUBLIC_INCLUDES})
+  set_target_properties(modules-ale PROPERTIES FOLDER "modules")
+  target_link_libraries(modules PUBLIC modules-ale)
+endif()
+
+if (PRIVATE_SOURCES_MODULE_PLAYERBOTS)
+  add_library(modules-playerbots STATIC ${PRIVATE_SOURCES_MODULE_PLAYERBOTS})
+  target_link_libraries(modules-playerbots
+    PRIVATE
+      acore-core-interface
+      mysql
+    PUBLIC
+      game-interface
+      coa)
+  target_include_directories(modules-playerbots
+    PUBLIC
+      ${CMAKE_CURRENT_SOURCE_DIR}
+      ${PUBLIC_INCLUDES})
+  target_compile_options(modules-playerbots
+    PRIVATE
+      -DMOD_PLAYERBOTS)
+  # CoA Bots: the alts' loot companion uses this core's API (module falls back to the database without it).
+  # Only the playerbots library sees it, so game and scripts are not rebuilt.
+  target_compile_definitions(modules-playerbots
+    PRIVATE
+      "COA_CORE_COMPANION_LOOT_HEADER=\"AscensionCompanionLoot.h\"")
+  set_target_properties(modules-playerbots PROPERTIES FOLDER "modules")
+  target_link_libraries(modules PUBLIC modules-playerbots)
+endif()
 
 # Enables Devs to Include a cmake file in their module that will get run inline with the config.
 foreach(SOURCE_MODULE ${MODULES_MODULE_LIST})
@@ -450,17 +501,20 @@ if (MOD_ALE_FOUND)
   endif()
 
   if (WIN32)
-    if (MSVC)
+    # CoA: $(ConfigurationName) is an MSBuild macro; under Ninja (our build) it breaks build.ninja ("bad $-escape").
+    if (MSVC AND CMAKE_GENERATOR MATCHES "Visual Studio")
       set(MSVC_CONFIGURATION_NAME $(ConfigurationName)/)
     endif()
 
+    # CoA: ship an empty lua_scripts folder; ALE's stock extensions use os/debug,
+    # which the CoA sandbox removes, so they are not copied
     add_custom_command(TARGET modules
     POST_BUILD
-    COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_BINARY_DIR}/bin/${MSVC_CONFIGURATION_NAME}lua_scripts/extensions/"
-    COMMAND ${CMAKE_COMMAND} -E copy_directory "${MOD_ALE_PATH}/LuaEngine/extensions" "${CMAKE_BINARY_DIR}/bin/${MSVC_CONFIGURATION_NAME}lua_scripts/extensions/")
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_BINARY_DIR}/bin/${MSVC_CONFIGURATION_NAME}lua_scripts/"
+    COMMAND ${CMAKE_COMMAND} -E copy_directory "${MOD_ALE_PATH}/../lua_scripts" "${CMAKE_BINARY_DIR}/bin/${MSVC_CONFIGURATION_NAME}lua_scripts/")
   endif()
 
-  install(DIRECTORY "${MOD_ALE_PATH}/LuaEngine/extensions" DESTINATION "${CMAKE_INSTALL_PREFIX}/bin/lua_scripts/")
+  install(DIRECTORY "${MOD_ALE_PATH}/../lua_scripts/" DESTINATION "${CMAKE_INSTALL_PREFIX}/bin/lua_scripts")
 endif()
 
 message("")

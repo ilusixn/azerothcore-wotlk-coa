@@ -2925,8 +2925,8 @@ namespace
         if (g_patchBusy.exchange(true))
             return Err(p, "The item patch is already being made");
 
-        std::error_code ec;
-        fs::path dir = fs::temp_directory_path(ec) / "devmenu_itempatch";
+        std::error_code ec;   // one folder per realm: two worldservers on one machine must not share items.tsv
+        fs::path dir = fs::temp_directory_path(ec) / ("devmenu_itempatch_" + std::to_string(sConfigMgr->GetOption<int32>("WorldServerPort", 8085)));
         fs::create_directories(dir, ec);
         fs::path rows = dir / "items.tsv", log = dir / "last_run.log";
         {
@@ -2942,15 +2942,39 @@ namespace
         }
         std::string python = sConfigMgr->GetOption<std::string>("DevMenu.Items.Python", "");
         if (python.empty())
+        {
 #ifdef _WIN32
+            // a real python.exe on PATH, else the py launcher; the WindowsApps "python" is often only the Store stub
             python = "python";
+            std::string path = std::getenv("PATH") ? std::getenv("PATH") : "";
+            std::string found, launcher;
+            for (size_t s = 0, e; s <= path.size(); s = e + 1)
+            {
+                e = path.find(';', s);
+                if (e == std::string::npos)
+                    e = path.size();
+                fs::path d = path.substr(s, e - s);
+                if (d.empty())
+                    continue;
+                if (found.empty() && Lower(d.string()).find("windowsapps") == std::string::npos && fs::is_regular_file(d / "python.exe", ec))
+                    found = (d / "python.exe").string();
+                if (launcher.empty() && fs::is_regular_file(d / "py.exe", ec))
+                    launcher = (d / "py.exe").string();
+            }
+            if (!found.empty())
+                python = found;
+            else if (!launcher.empty())
+                python = launcher;
 #else
             python = "python3";
 #endif
+        }
         auto q = [](std::string const& s) { return "\"" + s + "\""; };
         std::error_code cwdErr;
-        std::string where = data.empty() ? "auto --near " + q(fs::current_path(cwdErr).string()) : q(data);   // auto: the running game
-        std::string cmd = q(python) + " " + q(tool.string()) + " --data " + where + " --rows " + q(rows.string())
+        std::string here = fs::current_path(cwdErr).string();
+        std::string where = data.empty() ? "auto" : q(data);   // auto: the running game, the registry, folders near the server
+        std::string cmd = q(python) + " " + q(tool.string()) + " --data " + where + " --near " + q(here) + " --rows " + q(rows.string())
+            + " --server-dbc " + q((fs::absolute(sWorld->GetDataPath(), ec) / "dbc").string())
             + " --first " + std::to_string(ITEM_FIRST) + " --wait 1800";
         std::string name = sConfigMgr->GetOption<std::string>("DevMenu.Items.PatchName", "");
         if (!name.empty())
@@ -2959,7 +2983,7 @@ namespace
 #ifdef _WIN32
         cmd = "\"" + cmd + "\"";   // cmd.exe strips one pair of outer quotes
 #endif
-        Ok(p, "Making the client item patch (it is put in place when the game is closed)...");
+        Ok(p, "Making the client item patch...");
         std::thread([cmd, log, guid = p->GetGUID()]
         {
             int rc = std::system(cmd.c_str());
@@ -3886,7 +3910,7 @@ public:
         }
         for (auto const& [guid, msg] : patched)
             if (Player* player = ObjectAccessor::FindPlayer(guid))
-                msg.rfind('!', 0) == 0 ? Err(player, msg.substr(1)) : Ok(player, msg);
+                Send(player, Join(msg.rfind('!', 0) == 0 ? "ER" : "OK", Clean(msg.substr(msg.rfind('!', 0) == 0), 400)));   // room for a file path
         for (auto const& [guid, payload] : work)
         {
             Player* player = ObjectAccessor::FindPlayer(guid);

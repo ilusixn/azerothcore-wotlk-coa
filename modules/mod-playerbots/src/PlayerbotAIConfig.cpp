@@ -4,9 +4,11 @@
  * or (at your option) any later version.
  */
 
+#include "CoaPopulationRules.h"
 #include "PlayerbotAIConfig.h"
 #include "BisListMgr.h"
 #include "CoaBotNames.h"
+#include "CoaBotRaces.h"
 #include "CoaLive.h"
 #include "CoaSpecialization.h"
 #include "Config.h"
@@ -558,7 +560,7 @@ bool PlayerbotAIConfig::Initialize()
     commandServerBind = sConfigMgr->GetOption<std::string>("AiPlayerbot.CommandServerBind", "127.0.0.1");
     perfMonEnabled = sConfigMgr->GetOption<bool>("AiPlayerbot.PerfMonEnabled", false);
 
-    useGroundMountAtMinLevel = sConfigMgr->GetOption<int32>("AiPlayerbot.UseGroundMountAtMinLevel", 20);
+    useGroundMountAtMinLevel = sConfigMgr->GetOption<int32>("AiPlayerbot.UseGroundMountAtMinLevel", 5);
     useFastGroundMountAtMinLevel = sConfigMgr->GetOption<int32>("AiPlayerbot.UseFastGroundMountAtMinLevel", 40);
     useFlyMountAtMinLevel = sConfigMgr->GetOption<int32>("AiPlayerbot.UseFlyMountAtMinLevel", 60);
     useFastFlyMountAtMinLevel = sConfigMgr->GetOption<int32>("AiPlayerbot.UseFastFlyMountAtMinLevel", 70);
@@ -759,7 +761,7 @@ bool PlayerbotAIConfig::Initialize()
     autoGearCommand = sConfigMgr->GetOption<int32>("AiPlayerbot.AutoGearCommand", 1);
     autoGearCommandAltBots = sConfigMgr->GetOption<int32>("AiPlayerbot.AutoGearCommandAltBots", 1);
     coaSelfFound = sConfigMgr->GetOption<bool>("AiPlayerbot.CoaSelfFound", false);
-    coaSelfFoundMaxLevel = sConfigMgr->GetOption<uint32>("AiPlayerbot.CoaSelfFoundMaxLevel", 59);
+    coaSelfFoundMaxLevel = sConfigMgr->GetOption<uint32>("AiPlayerbot.CoaSelfFoundMaxLevel", 80);
     int32 const coaSelfFoundBotsPercentOption = sConfigMgr->GetOption<int32>("AiPlayerbot.CoaSelfFoundBotsPercent", -1);
     coaSelfFoundBotsPercent = coaSelfFoundBotsPercentOption < 0 ? (coaSelfFound ? 20 : 0)
                                                                 : std::min<uint32>(uint32(coaSelfFoundBotsPercentOption), 100);
@@ -804,7 +806,7 @@ bool PlayerbotAIConfig::Initialize()
 
     randombotsWalkingRPG = sConfigMgr->GetOption<bool>("AiPlayerbot.RandombotsWalkingRPG", false);
     randombotsWalkingRPGInDoors = sConfigMgr->GetOption<bool>("AiPlayerbot.RandombotsWalkingRPG.InDoors", false);
-    minEnchantingBotLevel = sConfigMgr->GetOption<int32>("AiPlayerbot.MinEnchantingBotLevel", 60);
+    minEnchantingBotLevel = sConfigMgr->GetOption<int32>("AiPlayerbot.MinEnchantingBotLevel", 20);
     limitEnchantExpansion = sConfigMgr->GetOption<int32>("AiPlayerbot.LimitEnchantExpansion", 1);
     limitGearExpansion = sConfigMgr->GetOption<int32>("AiPlayerbot.LimitGearExpansion", 1);
     randombotStartingLevel = sConfigMgr->GetOption<int32>("AiPlayerbot.RandombotStartingLevel", 1);
@@ -824,7 +826,7 @@ bool PlayerbotAIConfig::Initialize()
     }
     enablePeriodicOnlineOffline = sConfigMgr->GetOption<bool>("AiPlayerbot.EnablePeriodicOnlineOffline", false);
     enableRandomBotTrading = sConfigMgr->GetOption<int32>("AiPlayerbot.EnableRandomBotTrading", 1);
-    periodicOnlineOfflineRatio = sConfigMgr->GetOption<float>("AiPlayerbot.PeriodicOnlineOfflineRatio", 2.0);
+    periodicOnlineOfflineRatio = sConfigMgr->GetOption<float>("AiPlayerbot.PeriodicOnlineOfflineRatio", COA_PERIODIC_RATIO_DEFAULT);
     onlineSelectionFollowPlayerLevels = sConfigMgr->GetOption<bool>("AiPlayerbot.OnlineSelection.FollowPlayerLevels", false);
     onlineSelectionLevelWindow = sConfigMgr->GetOption<uint32>("AiPlayerbot.OnlineSelection.LevelWindow", 5);
     gearscorecheck = sConfigMgr->GetOption<bool>("AiPlayerbot.GearScoreCheck", false);
@@ -870,6 +872,8 @@ bool PlayerbotAIConfig::Initialize()
     customRacesForBots = sConfigMgr->GetOption<bool>("CoACustomRaces.BotsEnable", false, false);
     coaExcludedBotRaces.clear();
     coaExcludedBotRaces.insert(excludedBotRaces.begin(), excludedBotRaces.end());
+    // How bots use each race, written by the server for the races it adds (AiPlayerbot.BotRace.<id>, CoaBotRaces.h).
+    CoaBotRaces::Load();
     coaSpecRotations = sConfigMgr->GetOption<bool>("AiPlayerbot.CoaSpecRotations", true);
     coaHealerManaReserve = sConfigMgr->GetOption<uint32>("AiPlayerbot.CoaHealerManaReserve", 35);
     coaCasterManaReserve = sConfigMgr->GetOption<uint32>("AiPlayerbot.CoaCasterManaReserve", 15);
@@ -1000,6 +1004,9 @@ bool PlayerbotAIConfig::Initialize()
     randomBotConcentrateInPlayerZone =
         sConfigMgr->GetOption<bool>("AiPlayerbot.RandomBotConcentrateInPlayerZone", false);
     randomBotGroupNearby = sConfigMgr->GetOption<bool>("AiPlayerbot.RandomBotGroupNearby", false);
+    flyOnlyOutOfSight = sConfigMgr->GetOption<bool>("AiPlayerbot.FlyOnlyOutOfSight", true);
+    teleportOnlyOutOfSight = sConfigMgr->GetOption<bool>("AiPlayerbot.TeleportOnlyOutOfSight", true);
+    standOffObjects = sConfigMgr->GetOption<bool>("AiPlayerbot.StandOffObjects", true);
 
     // arena
     randomBotArenaTeam2v2Count = sConfigMgr->GetOption<int32>("AiPlayerbot.RandomBotArenaTeam2v2Count", 10);
@@ -1045,33 +1052,35 @@ bool PlayerbotAIConfig::Initialize()
     LoadCoaEconomyConfig();
     LoadCoaCombatConfig();
 
-    validationMode = sConfigMgr->GetOption<bool>("CoA.ValidationMode", false, false);
-    if (validationMode)
+    // Startup check (AiPlayerbot.StartupCheckOnly, or CoA.ValidationMode set by a server's qualification tool): the
+    // module loads its data and its contexts, but creates, deletes, renames and logs in no bot, and the world updates
+    // below do nothing. For a server that qualifies a build before opening it.
+    if (coaStartupCheckOnly)
     {
         randomBotAutologin = false;
         botAutologin = false;
-        AiObjectContext::BuildAllSharedContexts();
-        LOG_INFO("server.loading", "SQUID validation: bot population creation and login are suspended for this startup");
-        return true;
+        LOG_INFO("server.loading", "Playerbots: startup check only, no bot is created or logged in.");
     }
-
-    RandomPlayerbotFactory::CreateRandomBots();
-    if (World::IsStopped())
+    else
     {
-        return true;
+        RandomPlayerbotFactory::CreateRandomBots();
+        if (World::IsStopped())
+        {
+            return true;
+        }
+        ApplyCoaBotSurnames();
+
+        // Assign account types after accounts are created
+        sRandomPlayerbotMgr.AssignAccountTypes();
+
+        if (sPlayerbotAIConfig.enabled)
+        {
+            sRandomPlayerbotMgr.Init();
+        }
+
+        PlayerbotGuildMgr::instance().Init();
+        sRandomPlayerbotMgr.InitArenaTeams();
     }
-    ApplyCoaBotSurnames();
-
-    // Assign account types after accounts are created
-    sRandomPlayerbotMgr.AssignAccountTypes();
-
-    if (sPlayerbotAIConfig.enabled)
-    {
-        sRandomPlayerbotMgr.Init();
-    }
-
-    PlayerbotGuildMgr::instance().Init();
-    sRandomPlayerbotMgr.InitArenaTeams();
     sRandomItemMgr.Init();
     sRandomItemMgr.InitAfterAhBot();
     sBisListMgr->LoadAll();

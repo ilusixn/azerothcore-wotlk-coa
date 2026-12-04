@@ -31,7 +31,9 @@ DevMenu.Items.FirstId = 0
 #                     items in it, which fixes red question marks in the bags and weapons that do not count as weapons.
 #                     Empty = found automatically: the game you press the button in (same machine as the server),
 #                     else the WoW registry entry, else a client in the folders around the server.
-#                     Example: "C:/World of Warcraft/Data"
+#                     No client on the server machine (hosted server, Linux): the patch is made from the server's
+#                     own dbc/Item.dbc into client_patch/ next to the worldserver, for you to hand out.
+#                     Example: "D:/Games/World of Warcraft/Data"
 #        Default:     ""
 
 DevMenu.Items.ClientData = ""

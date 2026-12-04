@@ -73,6 +73,9 @@ uint32 OfflineSeconds();
 bool SessionsEnabled();
 // The bot is at the water (Immersion), for world.json.
 bool IsFishing(Player* bot);
+// City Life (3.1.6): a random bot on a city visit goes fishing at the water of the city (within 60 yd), with the
+// Immersion cap (AiPlayerbot.CoaLive.Immersion.FishingPerThousand). True when it does.
+bool FishInCity(Player* bot, PlayerbotAI* botAI);
 // A random bot on a gathering trip (herbs, ore) of CoA Live Immersion (world.json).
 bool IsGathering(Player* bot);
 
@@ -82,6 +85,9 @@ bool IsGathering(Player* bot);
 // the slots ("city" fills %city), and says it on the line's channel after a human typing delay. False when the rule
 // or the chance says no, or the bank has nothing to say. Any thread; played by the world thread.
 bool SayLine(Player* bot, std::string const& situation, std::unordered_map<std::string, std::string> const& slots);
+// BeforeBotLogout: a random bot's goodbye to its guild, said while it is still whole, just before its logout
+// (PlayerbotHolder::LogoutPlayerBot). World thread. Never from OnPlayerLogout: its social list is freed by then.
+void BeforeBotLogout(Player* bot);
 // SystemLine: a line of the situation in the reader's language (English when it has none), filled with the slots
 // only, for a system announce: no pace, no typo, no slang. Empty when there is none or a slot is missing.
 std::string SystemLine(Player* reader, std::string const& situation,
@@ -89,7 +95,8 @@ std::string SystemLine(Player* reader, std::string const& situation,
 
 // SayLine to one player: a whisper line (channel 6) of the situation goes to "to". False when "to" is not online.
 // force: no chance roll and no scope limit (the bot's cooldown kept), for a line a deal waits on (CoA Economy: the
-// artisan's "sent, COD 12g" and its thanks).
+// artisan's "sent, COD 12g" and its thanks). A forced line to a real player answers what they asked: it is whispered
+// even with the chat off (AiPlayerbot.CoaLive.Chat.Enable = 0), like "heal please"; CoA Live off, nothing.
 bool SayLine(Player* bot, std::string const& situation, std::unordered_map<std::string, std::string> const& slots,
              ObjectGuid to, bool force = false);
 
@@ -105,6 +112,75 @@ bool SayOffer(Player* bot, std::string const& situation, ObjectGuid item, uint32
 using WhisperHandler =
     std::function<bool(Player* from, Player* to, std::string const& lowered, std::string const& intent)>;
 void RegisterWhisperHandler(std::string const& intent, WhisperHandler handler);
+// ---- IA MIND+ (3.4): the interface between CoA Live (this file, CoA SquidBot) and CoaMind (IA MIND).
+// Every call below is for the WORLD THREAD only: CoaMind calls them from its update (the drain of its workers'
+// answers), never from a worker. Each returns false (or does nothing) when called from another thread.
+// CoA Live calls CoaMind's handler and sink with no lock of its own held.
+enum class MindChannel : uint8
+{
+    Whisper,  // a whisper to the bot
+    Party,    // a party or raid line: the one bot that has the floor answers
+    Say,      // a /say line of a player who targets the bot
+    Channel,  // a line in a public channel (AiPlayerbot.CoaMind.Channels): the answer goes back in that channel
+    Guild     // a guild line (AiPlayerbot.CoaMind.Guild, 3.5): one or two bots of the guild answer in guild chat
+};
+// CoaMind's answer to a conversation line (CoaMind::MindIntent) of a real player `from` to the random bot `to`. CoA
+// Live has already chosen the bot (one per line), the floor and the party pace. True takes the line: CoaMind answers
+// later with MindSay, or with AnswerFromBank when its model failed. False: the bank and the whisper talk's escape
+// answer as with CoaMind off.
+using MindHandler = std::function<bool(Player* from, Player* to, std::string const& msg, std::string const& intent,
+                                       MindChannel ch)>;
+void RegisterMindHandler(MindHandler handler);
+// A free text of `bot` to `to` on `ch`, after a human typing delay, with a text emote at `to` first when near. It
+// gives the bot the floor with `to` and holds it by them (AiPlayerbot.CoaMind.FloorSeconds, .HoldSeconds). False
+// when CoA Live is off, its queue is full, or off the world thread.
+bool MindSay(Player* bot, Player* to, std::string const& text, uint32 textEmote, MindChannel ch);
+// World thread: the MindSay lines of `bot` to `to` still being typed are dropped (the player said more meanwhile:
+// never an answer after the player moved on). True when a text was dropped.
+bool DropMindLine(Player* bot, Player* to);
+// A raid or battleground burst (CoaMindCrowd): the answers the other bots already gave to the line `bot` answers
+// now ("Name: text | ..."; "-": none kept, the bank's), empty when `bot` is not a burst's next bot for `player`.
+std::string CrowdEcho(Player* bot, Player* player);
+// `say` copies word for word an answer another bot gave `player` within 2 minutes (CoaMindCrowd::Copy, 3.4.2).
+bool CrowdCopies(Player* bot, Player* player, std::string const& say);
+// `bot`, a burst's follower, had its answer refused: true when it says nothing (the line is not one everyone can
+// echo); the burst goes on with its next bot. False: the bank answers, as for any bot.
+bool CrowdQuiet(Player* bot, Player* player);
+// `bot` is the burst's follower asked now for `player`'s line (false: the player said more, a new burst began, or
+// the follower's turn passed): a follower's answer that comes after is never said (3.5).
+bool CrowdFollower(Player* bot, Player* player);
+// The model's proposed action ("invite", "follow", "wait"; anything else does nothing), checked here before it is
+// done, with the rights the player has when typing the command (AiPlayerbot.CoaMind.Actions). True when done.
+bool MindAct(Player* bot, Player* player, std::string const& action, MindChannel ch);
+// The bank's answer of an intent ("wh_<intent>"), forced (no chance roll), on the line's channel.
+bool AnswerFromBank(Player* bot, Player* to, std::string const& intent, MindChannel ch = MindChannel::Whisper);
+// Moments a bot and a real player lived together, noted by the code with no model call: "dungeon" (detail: the
+// dungeon's name), "rez" (the zone), "duel_won" and "duel_lost" (the zone; won or lost by the bot), "order" (the
+// item's name). CoaMind keeps them in its memory of the pair.
+using MindEventSink =
+    std::function<void(uint32 botGuid, uint32 playerGuid, std::string const& key, std::string const& detail)>;
+void RegisterMindEventSink(MindEventSink sink);
+// Notes a moment (AiPlayerbot.CoaMind.Events): any thread; CoA Live gives it to the sink at its next world update.
+void NoteEvent(Player* bot, Player* player, std::string const& key, std::string const& detail);
+// IA MIND+ L4 (Approach): a bot passing a real player it knows may greet them first. The bot's own update (its map
+// thread) only notes the passing; CoA Live asks the greeter at its next update, on the WORLD THREAD, with no CoA
+// Live lock held, when the greet pace still allows a greeting (one bot greets a player at a time, a bot greets the
+// same player once an hour), the two still near each other. Taken: the greeter has queued its model call and
+// answers later with MindSay.
+enum class MindGreet : uint8
+{
+    None,   // not known: the bank's "greet_pass", as with CoaMind off
+    Bank,   // known: the bank's "greet_known" (with %player), else "greet_pass"
+    Taken   // known: CoaMind greets with MindSay(..., MindChannel::Say) once its model answers
+};
+using MindGreeter = std::function<MindGreet(Player* bot, Player* player)>;
+void RegisterMindGreeter(MindGreeter greeter);
+// IA MIND+ in the channels: true while CoaMind's model is on, reachable and warm. A channel question its paces refuse
+// then gets no bank answer (CoaMindChannel::BankAfter); any thread, CoaMind's own lock.
+using MindReadyCheck = std::function<bool()>;
+void RegisterMindReady(MindReadyCheck ready);
+// True on the world thread (CoA Live's update thread).
+bool OnWorldThread();
 
 // World thread: the item of the bot's bags by mail to "to", cash on delivery (the delivery delay of a player's
 // mail to another account). False when the bot no longer has a tradable item under that guid.

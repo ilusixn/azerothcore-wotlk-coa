@@ -4,11 +4,18 @@
  * or (at your option) any later version.
  */
 
+#include "CoaBotMute.h"
+#include "CoaFormulas.h"
+#include "CoaStarterWeapon.h"
+#include "CoaMoveAudit.h"
+#include "CoaTrust.h"
 #include "CoaWorldGuilds.h"
 #include "CoaWorldAiBudget.h"
 #include <chrono>
 #include "CoaWorldBgPace.h"
 #include "Playerbots.h"
+#include "Group.h"
+#include "LootMgr.h"
 #include "CoaSpecialization.h"
 #include "BattleGroundTactics.h"
 #include "CoaBossKnowledge.h"
@@ -20,6 +27,8 @@
 #include "CoaAltAddon.h"
 #include "CoaBotIdentify.h"
 #include "CoaLive.h"
+#include "ChatTriggerContext.h"
+#include "CoaLiveMindRules.h"
 #include "Config.h"
 #include "DatabaseEnv.h"
 #include "DatabaseLoader.h"
@@ -39,7 +48,7 @@
 #include <algorithm>
 
 // Shown to players at login: bump it with every CoA Bots release.
-static constexpr char const* COA_BOTS_VERSION = "3.1.1";
+static constexpr char const* COA_BOTS_VERSION = "3.4.1";
 
 // For ".playerbots version", which still answers when a host removed the login message.
 char const* CoaBotsVersion() { return COA_BOTS_VERSION; }
@@ -102,6 +111,7 @@ public:
         PLAYERHOOK_ON_GIVE_EXP,
         PLAYERHOOK_ON_UPDATE_ZONE,
         PLAYERHOOK_ON_LOOT_ITEM,
+        PLAYERHOOK_ON_GROUP_ROLL_REWARD_ITEM,
         PLAYERHOOK_ON_BEFORE_TELEPORT,
         PLAYERHOOK_ON_PLAYER_JUST_DIED
     }) {}
@@ -129,9 +139,40 @@ public:
         if (!proto || proto->Quality < sPlayerbotAIConfig.lootLogMinQuality)
             return;
 
-        LOG_INFO("playerbots.loot", "{} (class {} level {}) looted {} ({}) quality {} ilvl {} x{}",
+        LogLoot(player, proto, count, lootguid);
+    }
+
+    // CoA 3.2.2 (bench of 3606e5be: no dungeon line in an hour of self-found runs): in a group, a rare item is rolled
+    // for, and the winner gets it through the roll (Group::CountTheRoll), never through OnPlayerLootItem.
+    void OnPlayerGroupRollRewardItem(Player* player, Item* item, uint32 count, RollVote voteType, Roll* roll) override
+    {
+        if (!player || !item || !GET_PLAYERBOT_AI(player))
+            return;
+        ItemTemplate const* proto = item->GetTemplate();
+        // 3.3.1 (AiPlayerbot.CoaLive.LootNeedRecipe): a recipe won on a Need and still to learn, noted for the economy
+        // (learned at the next study, "need" on the dashboard).
+        if (proto && voteType == NEED && sPlayerbotAIConfig.coaLiveLootNeedRecipe &&
+            CoaEconomy::Formulas::Learnable(player, proto))
+            CoaEconomy::Formulas::NoteWonByRoll(player, proto->ItemId);
+        if (!proto || proto->Quality < sPlayerbotAIConfig.lootLogMinQuality)
+            return;
+        Loot const* loot = roll ? roll->getTarget() : nullptr;
+        LogLoot(player, proto, count, loot ? loot->sourceWorldObjectGUID : ObjectGuid::Empty);
+    }
+
+    // CoA 3.2.2 (the dashboard's last dungeon and raid loots): in a dungeon or a raid, the map and the creature
+    // looted (0: a chest, an item) end the line; its start is unchanged (the dashboard's rare finds read it).
+    static void LogLoot(Player* player, ItemTemplate const* proto, uint32 count, ObjectGuid source)
+    {
+        Map* map = player->GetMap();
+        std::string const where =
+            map && map->IsDungeon()
+                ? " map " + std::to_string(map->GetId()) + (map->IsRaid() ? " raid" : " dungeon") + " boss " +
+                      std::to_string(source.IsCreature() ? source.GetEntry() : 0)
+                : "";
+        LOG_INFO("playerbots.loot", "{} (class {} level {}) looted {} ({}) quality {} ilvl {} x{}{}",
                  player->GetName(), uint32(player->getClass()), uint32(player->GetLevel()), proto->Name1,
-                 proto->ItemId, uint32(proto->Quality), uint32(proto->ItemLevel), count);
+                 proto->ItemId, uint32(proto->Quality), uint32(proto->ItemLevel), count, where);
     }
 
     // A client joins the channels of the zone it enters. A bot did it once, at login, and then
@@ -204,9 +245,13 @@ public:
         }
     }
 
-    bool OnPlayerBeforeTeleport(Player* player, uint32 mapid, float /*x*/, float /*y*/, float /*z*/,
+    bool OnPlayerBeforeTeleport(Player* player, uint32 mapid, float x, float y, float z,
                                 float /*orientation*/, uint32 /*options*/, Unit* /*target*/) override
     {
+        if (CoaRefusesFarMap(player, mapid))  // CoA 3.2.2: no random bot on map 530 or 571, whatever the caller
+            return false;
+        // CoA 3.2.2: a teleport by the server, no anomaly for the move audit; 3.3.1: written with its cause.
+        CoaMoveAudit::NoteTeleport(player, mapid, x, y, z);
         CoaLeaveInstance::OnBeforeTeleport(player, mapid);
 
         /* for now commmented out until proven its actually required
@@ -372,6 +417,10 @@ public:
             return true;
         }
 
+        // An order naming bots of the group ("follow me <name>"): those only; any other line, every bot as before
+        // (CoaLiveMindRules::NativeTakers, 29/11 final 8).
+        std::vector<PlayerbotAI*> bots;
+        std::vector<std::string> names;
         for (GroupReference* itr = group->GetFirstMember(); itr != nullptr; itr = itr->next())
         {
             Player* const member = itr->GetSource();
@@ -384,8 +433,21 @@ public:
             if (botAI == nullptr)
                 continue;
 
-            botAI->HandleCommand(type, msg, player);
+            bots.push_back(botAI);
+            names.push_back(member->GetName());
         }
+        std::vector<bool> const takers = CoaLiveMindRules::NativeTakers(msg, names);
+        // A report command in a sentence ("dps meter ?" in a raid): never a command for a random bot, which would
+        // whisper its report back, one whisper per bot (CoaLiveMindRules::ReportTalk, 3.5). The player's own bots:
+        // as before.
+        static std::set<std::string> const commands = ChatTriggerContext().supports();
+        std::string lowered = msg;
+        std::transform(lowered.begin(), lowered.end(), lowered.begin(),
+                       [](unsigned char c) { return char(std::tolower(c)); });
+        bool const talk = !GET_PLAYERBOT_AI(player) && CoaLiveMindRules::ReportTalk(lowered, commands);
+        for (size_t i = 0; i < bots.size(); ++i)
+            if (takers[i] && !(talk && sRandomPlayerbotMgr.IsRandomBot(bots[i]->GetBot())))
+                bots[i]->HandleCommand(type, msg, player);
 
         return true;
     }
@@ -393,6 +455,10 @@ public:
     bool OnPlayerCanUseChat(Player* player, uint32 type, uint32 lang, std::string& msg, Guild* /*guild*/) override
     {
         if (type != CHAT_MSG_GUILD || lang == LANG_ADDON)
+            return true;
+        // CoA World: an order to the guild ("need 20 [Silver Bar]") is not a command for the player's own bots (an item
+        // link would have them whisper their inventory).
+        if (CoaWorldGuildOrderHeard(msg))
             return true;
 
         PlayerbotMgr* playerbotMgr = PlayerbotsMgr::instance().GetPlayerbotMgr(player);
@@ -542,19 +608,25 @@ public:
 
         if (sPlayerbotAIConfig.coaBossKnowledge)
             CoaBossKnowledge::Load();
+        CoaTrust::Load();
+        CoaBotMute::Load();
+        CoaStarterWeapon::Load();
+        CoaMoveAudit::Load();  // the night bench of the odd moves (off by default)  // the self-found bots that got their starting weapon once  // the players who muted their bots (AiPlayerbot.CoaMute.Enable), table playerbots_coa_mute  // the trust of the players in their bots (AiPlayerbot.CoaTrust.Enable), table playerbots_coa_trust
 
         LOG_INFO("server.loading", "Playerbots World Thread Processor initialized");
     }
 
     void OnUpdate(uint32 diff) override
     {
-        if (sPlayerbotAIConfig.validationMode)
+        if (sPlayerbotAIConfig.coaStartupCheckOnly)  // AiPlayerbot.StartupCheckOnly: no bot, nothing to update
             return;
+
         PlayerbotWorldThreadProcessor::instance().Update(diff);
         sRandomPlayerbotMgr.UpdateAI(diff);  // World thread only
         sRandomPlayerbotMgr.CoaReleaseOrphanGroups();
         CoaRegroupUpdate();  // raid check after ".playerbots coa raid" (RC11c), world thread
         CityDuels::Update(diff);
+        CoaTrust::Flush(diff);  // the changed trust scores, every minute
     }
 
     void OnShutdown() override
@@ -562,6 +634,7 @@ public:
         // Command server sessions run on detached threads that would otherwise outlive the world thread processor.
         PlayerbotCommandServer::instance().Stop();
         CityDuels::ReleaseAll(false);
+        CoaTrust::Flush(0, true);
     }
 };
 
@@ -592,6 +665,7 @@ public:
     {
         if (player)
             GuildTaskMgr::instance().CheckKillTask(player, victim);
+        CoaTrust::OnKill(player, victim);  // the trust of a player in the bots that fought with him
     }
 
     void OnPlayerbotCheckPetitionAccount(Player* player, bool& found) override
@@ -629,8 +703,9 @@ public:
 
     void OnPlayerbotUpdate(uint32 /*diff*/) override
     {
-        if (sPlayerbotAIConfig.validationMode)
+        if (sPlayerbotAIConfig.coaStartupCheckOnly)
             return;
+
         sRandomPlayerbotMgr.UpdateSessions();  // Per-bot updates only
     }
 

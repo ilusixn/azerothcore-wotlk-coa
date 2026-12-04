@@ -7,6 +7,7 @@
 #ifndef _PLAYERBOT_COASPECIALIZATION_H
 #define _PLAYERBOT_COASPECIALIZATION_H
 
+#include "CoaClassNames.h"
 #include "Define.h"
 #include "ObjectGuid.h"
 
@@ -172,12 +173,7 @@ bool SpendAltBotTalentPoints(Player* bot);
 // Brings the nearest free random bot able to fill `role` into the master's group: raised to
 // the master's level, given a specialization of that role, teleported next to the master.
 // Returns false with the reason in `message` when no bot can be recruited.
-// Name of one of the 21 CoA classes, or nullptr.
-char const* CoaClassName(uint8 classId);
-
-// A CoA class from its name as typed in a command: case, spaces and apostrophes do not matter, and a
-// beginning shared by no other class is enough ("sun" is Sun Cleric). 0 when none, or several, match.
-uint8 FindCoaClass(std::string const& name);
+// CoaClassName, FindCoaClass: CoaClassNames.h.
 
 // A raid, or a heroic or mythic dungeon: where the master is, or what its group and dungeon difficulty set it up for.
 bool CoaHardContent(Player* master);
@@ -195,6 +191,10 @@ bool RecruitCoaBot(Player* master, CoaRole role, std::string& message, uint8 cla
 // A CoA bot that joined the player's group by an invitation tells the player its role, as a recruit does
 // (SquidBots Lite reads "<name> joins as <role>" to know a bot and its specialization).
 void CoaAnnounceJoin(Player* bot, Player* master);
+// CoA 3.3.2 (AiPlayerbot.CoaLive.InviteFinderLevel): a bot invited by hand that would keep the player's group out of
+// the Dungeon Finder is rebuilt at the player's level, or declines on a realm where bots keep their level; the
+// player's own characters are never changed. False: the bot declines. message: what the player is told (or empty).
+bool CoaPrepareInvitedBot(Player* master, Player* bot, std::string& message);
 
 // Turns the master's group into a raid of `size` (25 when 0, 6 to 40) filled with recruited bots:
 // `tanks` tanks and `heals` healers (from the size when 0, see CoaRaidRoles: 2 and 4 for 25), the rest damage dealers,

@@ -440,7 +440,7 @@ myB = Button(p, "Items created", 110, 24, nil, function() Send("ILIST"); mine:Sh
 myB:SetPoint("TOPRIGHT", -14, -10)
 local fixB = Button(p, "Fix bag icons", 110, 24, "accent", function() Send("IPATCH") end)
 fixB:SetPoint("RIGHT", myB, "LEFT", -6, 0)
-Tip(fixB, "Fix bag icons", "Items you create only exist on the server: until the game gets them they show a red question mark in the bags and weapons do not count as weapons. This saves them into the game's files (same as Make client item patch). Close the game when asked, then start it again. Players need the same file.")
+Tip(fixB, "Fix bag icons", "Items you create only exist on the server: until the game gets them they show a red question mark in the bags and weapons do not count as weapons. This saves them into the game's files (same as Make client item patch), then restart the game. Players need the same file. If the server is on another computer, the file is made on the server: the message says where.")
 
 -- edit: the server sends every field back
 local loading
@@ -519,6 +519,7 @@ end
 H.ICU = function(a)
     local pg, pages, slot = tonumber(a[2]) or 0, tonumber(a[3]) or 1, tonumber(a[5]) or 14
     local u = usable[slot]; if not u then u = { list = {} }; usable[slot] = u end
+    u.t = GetTime()
     if pg == 0 then u.list = {} end
     for n in (a[4] or ""):gmatch("[^,]+") do if n ~= "-" then u.list[#u.list + 1] = n end end
     if pg + 1 < pages then Send("ICONUSE", pg + 1, slot) else u.done = true; if icp:IsShown() and slot == wantSlot then IcShow() end end
@@ -564,7 +565,8 @@ local icX = Button(icp, "Close", 80, 24, nil, function() icp:Hide() end); icX:Se
 local NOTE = "Click an icon: the list then shows the items that use it. Pick one and your new item gets that look and icon. Only icons of wearable items that fit the slot you are making are shown (the game takes the icon from the item's look)."
 IcShow = function()
     wantSlot = SlotIndex()
-    if not usable[wantSlot] then usable[wantSlot] = { list = {} }; Send("ICONUSE", 0, wantSlot) end
+    local u = usable[wantSlot]   -- ask again if a list never finished (lost reply, server restart)
+    if not u or (not u.done and GetTime() - (u.t or 0) > 10) then usable[wantSlot] = { list = {}, t = GetTime() }; Send("ICONUSE", 0, wantSlot) end
     Filter()
     icNote:SetText(usable[wantSlot].done and NOTE or "Loading the icons for this slot...")
     icSlider:SetMinMaxValues(0, math.max(0, math.ceil(#icons / COLS) - ROWS)); icSlider:SetValue(0); icOff = 0; IcRefresh()
@@ -572,4 +574,4 @@ end
 icp:SetScript("OnShow", IcShow)
 local icB = Button(p, "Customise icon", 250, 22, nil, function() icp:Show() end)
 icB:SetPoint("TOPLEFT", 372 + 70, -250)
-Tip(icB, "Customise icon", "Open the icon window: pick any game icon and see which items use it, then take its look.")
+Tip(icB, "Customise icon", "Open the icon window: pick an icon of an item that fits this slot and see which items use it, then take its look.")

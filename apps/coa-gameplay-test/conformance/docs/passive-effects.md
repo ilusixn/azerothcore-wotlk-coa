@@ -82,6 +82,13 @@ source (`stat <n>` or `attack_power`), and whether the delta is judged (`judged`
 | 229 | `aoe_damage_taken {school}`, one per school of the mask | `ratio` |
 | 72 | `spell_power_cost` | `scale` |
 
+A flat `spell_cast_time_ms` probe (`add`) on a ranged target (DmgClass 3) also reads the caster's ranged attack time
+(`attack_time_ms` `hand: 2`) before and after the learn, and the model keeps the ranged weapon's base speed
+(`ranged_haste`). The engine applies the flat modifier first and the ranged haste after it
+(`Unit::ModSpellCastTime`), so the judge expects `(before / f_before + points) x f_after - before`, with `f` the read
+attack time over the base speed (ADR 0706). Other cast-time probes are unchanged. Witch Hunter: Heavy Crossbows
+503681 `e1 spell_cast_time_ms 681203`.
+
 The physical part of aura 79 enters the weapon damage (`Unit::UpdateDamagePctDoneMods`, `TOTAL_PCT` of the hand's
 damage modifier), and `Unit::MeleeDamageBonusDone` skips aura 79 for a physical school mask (`Unit.cpp:11419`):
 `melee_damage_done` stayed 800 → 800 with Serendipity 300929 learned, so the physical part is measured on
@@ -185,7 +192,12 @@ shares the aura), a `duration_delta` entry `trigger_duration_delta`, and a `proc
 (disambiguated with its `proc_spell` and then its trigger, exactly as `proc_scenario` disambiguates its own
 label when more than one `procs` entry shares the aura or the `aura`+`proc_spell` pair) — never the bare,
 undisambiguated label a shared-aura group would otherwise collide on. A `behaviours` entry gets its kind's label
-(`passives.BEHAVIOUR_LABELS`); `hit_ratio` and `cast_applies_aura` carry their `label_suffix` (ADR 0142). A P5
+(`passives.BEHAVIOUR_LABELS`); `hit_ratio` and `cast_applies_aura` carry their `label_suffix` (ADR 0142), and so
+do `crit_rate` (`behaviour_crit_rate`) and `stat_gain` (`behaviour_metric_delta`, ADR
+[1367](../../../../docs/adr/1367-crit-rate-and-stat-gain-p5-link-labels.md)), and `cast_leech_ratio`
+(`<spell> <heal_spell> behaviour_ratio`, ADR
+[1432](../../../../docs/adr/1432-cast-leech-ratio-entries-have-a-p5-link-label.md)). A kind without a format stops
+`generate` when its entry links a P5 effect. A P5
 effect with more than one candidate entry prefers the ones whose own `effect` field matches this effect index (the
 same precedence `passive_targets`/`effect_overrides`/`effect_notes`/`unmodelled_effects` already use for their
 `{spell_id, rank_id}` lookups); when none of the candidates for this effect carries an `effect` field at all,

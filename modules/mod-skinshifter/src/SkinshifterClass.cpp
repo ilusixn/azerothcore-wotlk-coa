@@ -13,17 +13,13 @@
  * This code is released under the GNU AGPL v3 like AzerothCore.
  */
 
-#include "AscensionCoAConfig.h"
-#include "CommandScript.h"
 #include "Config.h"
 #include "DBCStores.h"
 #include "Chat.h"
 #include "ObjectMgr.h"
 #include "Player.h"
-#include "Opcodes.h"
 #include "WorldPacket.h"
 #include "WorldSession.h"
-#include "WorldSessionMgr.h"
 #include "SpellMgr.h"
 #include "DatabaseEnv.h"
 #include "Log.h"
@@ -36,8 +32,6 @@
 #include "StringConvert.h"
 #include "StringFormat.h"
 #include "Tokenize.h"
-
-using namespace Acore::ChatCommands;
 
 #include <array>
 #include <cstring>
@@ -624,10 +618,8 @@ class SkinshifterClientReadyScript : public ServerScript
 public:
     SkinshifterClientReadyScript() : ServerScript("SkinshifterClientReadyScript", { SERVERHOOK_CAN_PACKET_RECEIVE }) { }
 
-    bool CanPacketReceive(WorldSession* session, WorldPacket const& packet) override
+    bool CanPacketReceive(WorldSession* session, WorldPacket& packet) override
     {
-        if (session && packet.GetOpcode() == CMSG_CHAR_ENUM)
-            SendAscensionCoAConfig(session);
         if (packet.GetOpcode() == CMSG_CAST_SPELL)
         {
             LogOwnCast(session, packet);
@@ -650,11 +642,6 @@ public:
         if (player && player->getClass() == SkinshifterClassId)
             player->m_Events.AddEventAtOffset([player]() { ResendSpellbook(player); }, 1500ms);
         return true;
-    }
-
-    bool CanPacketReceive(WorldSession* session, WorldPacket& packet) override
-    {
-        return CanPacketReceive(session, static_cast<WorldPacket const&>(packet));
     }
 };
 
@@ -683,149 +670,20 @@ public:
             return;
         }
 
-        // Off keeps the class rows. Deleting them drops existing Skinshifters off the character list.
-        bool const offered = sConfigMgr->GetOption<bool>("Skinshifter.Enable", true) &&
-            sConfigMgr->GetOption<bool>("Skinshifter.Class.Enable", true);
+        if (!sConfigMgr->GetOption<bool>("Skinshifter.Enable", true) ||
+            !sConfigMgr->GetOption<bool>("Skinshifter.Class.Enable", true))
+        {
+            RemoveClassRows();
+            SkinshifterSpells::Remove();
+            return;
+        }
+
         InstallClassRows();
         if (sConfigMgr->GetOption<bool>("Skinshifter.SteedShift.Passenger", true))
             InstallSteedSeat();
         else
             RemoveSteedSeat();
-        if (offered)
-            SkinshifterSpells::Install();
-        else
-            SkinshifterSpells::Remove();
-    }
-};
-
-namespace
-{
-bool ReplaceConfValues(std::string const& path, std::vector<std::pair<std::string, bool>> const& values)
-{
-    std::ifstream input(path);
-    if (!input)
-        return false;
-    std::string out;
-    std::string line;
-    std::vector<bool> found(values.size(), false);
-    while (std::getline(input, line))
-    {
-        if (!line.empty() && line.back() == '\r')
-            line.pop_back();
-        for (size_t index = 0; index < values.size(); ++index)
-        {
-            std::string const& key = values[index].first;
-            if (line.rfind(key, 0) == 0 && line.size() > key.size() &&
-                (line[key.size()] == ' ' || line[key.size()] == '='))
-            {
-                line = key + " = " + (values[index].second ? "1" : "0");
-                found[index] = true;
-            }
-        }
-        out += line + '\n';
-    }
-    if (std::find(found.begin(), found.end(), false) != found.end())
-        return false;
-    std::ofstream output(path, std::ios::trunc);
-    if (!output)
-        return false;
-    output << out;
-    return static_cast<bool>(output);
-}
-
-void TellFeatureClients()
-{
-    WorldPacket packet = BuildAscensionCoAConfig();
-    for (auto const& session : sWorldSessionMgr->GetAllSessions())
-        if (session.second)
-            session.second->SendPacket(&packet);
-}
-
-bool ApplyFeature(ChatHandler* handler, bool skinshifter, bool on)
-{
-    bool const wrote = skinshifter
-        ? ReplaceConfValues("configs/modules/skinshifter.conf",
-            { { "Skinshifter.Enable", on }, { "Skinshifter.Class.Enable", on } })
-        : ReplaceConfValues("configs/modules/mod_subclass.conf",
-            { { "Subclass.Enable", on }, { "Subclass.TwoPlayers.Enable", on } });
-    if (!wrote)
-    {
-        handler->SendSysMessage("Could not save the switch. The config file was left as it was.");
-        handler->SetSentErrorMessage(true);
-        return false;
-    }
-    if (!sConfigMgr->Reload())
-    {
-        handler->SendSysMessage("The switch was saved, but the server could not reload it. Restart the world.");
-        handler->SetSentErrorMessage(true);
-        return false;
-    }
-    if (skinshifter)
-    {
-        if (on)
-        {
-            InstallClassRows();
-            if (sConfigMgr->GetOption<bool>("Skinshifter.SteedShift.Passenger", true))
-                InstallSteedSeat();
-            else
-                RemoveSteedSeat();
-            SkinshifterSpells::Install();
-        }
-        else
-            SkinshifterSpells::Remove();
-    }
-    TellFeatureClients();
-    handler->PSendSysMessage("{} is now {}. The character creation screen {} it. People who already have a character keep it.",
-        skinshifter ? "Skinshifter" : "Subclass", on ? "on" : "off", on ? "shows" : "hides");
-    return true;
-}
-}
-
-void PushFeatureConfig(AscensionClientConfig& config)
-{
-    config.Booleans.emplace_back("CONFIG_SKINSHIFTER_ENABLED",
-        sConfigMgr->GetOption<bool>("Skinshifter.Enable", true) &&
-        sConfigMgr->GetOption<bool>("Skinshifter.Class.Enable", true));
-    config.Booleans.emplace_back("CONFIG_SUBCLASS_ENABLED",
-        sConfigMgr->GetOption<bool>("Subclass.Enable", true) &&
-        sConfigMgr->GetOption<bool>("Subclass.TwoPlayers.Enable", true));
-}
-
-struct FeatureConfigRegistration
-{
-    FeatureConfigRegistration() { RegisterAscensionClientConfig(&PushFeatureConfig); }
-};
-
-FeatureConfigRegistration const featureConfigRegistration;
-
-class SkinshifterFeatureCommandScript : public CommandScript
-{
-public:
-    SkinshifterFeatureCommandScript() : CommandScript("SkinshifterFeatureCommandScript") { }
-
-    static bool HandleDisableSkinshifter(ChatHandler* handler) { return ApplyFeature(handler, true, false); }
-    static bool HandleDisableSubclass(ChatHandler* handler) { return ApplyFeature(handler, false, false); }
-    static bool HandleEnableSkinshifter(ChatHandler* handler) { return ApplyFeature(handler, true, true); }
-    static bool HandleEnableSubclass(ChatHandler* handler) { return ApplyFeature(handler, false, true); }
-
-    ChatCommandTable GetCommands() const override
-    {
-        static ChatCommandTable disableTable =
-        {
-            { "skinshifter", HandleDisableSkinshifter, SEC_ADMINISTRATOR, Console::Yes },
-            { "subclass", HandleDisableSubclass, SEC_ADMINISTRATOR, Console::Yes },
-        };
-        static ChatCommandTable enableTable =
-        {
-            { "skinshifter", HandleEnableSkinshifter, SEC_ADMINISTRATOR, Console::Yes },
-            { "subclass", HandleEnableSubclass, SEC_ADMINISTRATOR, Console::Yes },
-        };
-        static ChatCommandTable commandTable =
-        {
-            { "disable", disableTable },
-            { "enable", enableTable },
-        };
-        return commandTable;
+        SkinshifterSpells::Install();
     }
 };
 
@@ -834,5 +692,4 @@ void AddSC_skinshifter_class()
     new SkinshifterClassWorldScript();
     new SkinshifterClassPlayerScript();
     new SkinshifterClientReadyScript();
-    new SkinshifterFeatureCommandScript();
 }

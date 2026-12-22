@@ -13050,6 +13050,11 @@ void Player::LearnDefaultSkills()
 
         LearnDefaultSkill(skillId, itr->Rank);
     }
+
+    // Race masks wrap at 32 bits, so a custom race can get the other faction's language (Hozen) or none: always teach its own.
+    uint32 const language = GetTeamId(true) == TEAM_HORDE ? SKILL_LANG_ORCISH : SKILL_LANG_COMMON;
+    if (!HasSkill(language))
+        LearnDefaultSkill(language, 0);
 }
 
 void Player::LearnDefaultSkill(uint32 skillId, uint16 rank)
